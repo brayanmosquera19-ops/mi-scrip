@@ -1,0 +1,1243 @@
+-- ESP + ROLES + NOMBRES + TP + JUGADOR + DETECTIVE (v7)
+local Players    = game:GetService("Players")
+local UIS        = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local lp         = Players.LocalPlayer
+
+local GUI_NAME = "ESPRoles"
+
+------------------------------------------------------------
+-- Configuración
+------------------------------------------------------------
+local CFG = {
+	esp = true,
+	roles = true,
+	nombres = true,
+	distancia = true,
+	maxDist = 500,
+}
+local ALCANCES = {250, 500, 1000, 2000, math.huge}
+
+local COLOR_TODOS    = Color3.fromRGB(255, 40, 40)
+local COLOR_ASESINO  = Color3.fromRGB(255, 0, 0)
+local COLOR_SHERIFF  = Color3.fromRGB(40, 120, 255)
+local COLOR_INOCENTE = Color3.fromRGB(255, 255, 255)
+
+local NOMBRES_ASESINO = {"knife", "cuchillo", "blade", "dagger"}
+local NOMBRES_SHERIFF = {"gun", "revolver", "pistol", "pistola"}
+
+------------------------------------------------------------
+-- Utilidades
+------------------------------------------------------------
+local function mk(cls, props, parent)
+	local o = Instance.new(cls)
+	for k, v in pairs(props) do o[k] = v end
+	if parent then o.Parent = parent end
+	return o
+end
+
+local function obtenerPadre()
+	local p
+	pcall(function() if gethui then p = gethui() end end)
+	if p then return p end
+	pcall(function()
+		local cg = game:GetService("CoreGui")
+		local t = Instance.new("Folder")
+		t.Parent = cg
+		t:Destroy()
+		p = cg
+	end)
+	if p then return p end
+	return lp:WaitForChild("PlayerGui")
+end
+local guiParent = obtenerPadre()
+
+-- Retira los paneles anteriores de Detective, si los hubiera.
+local pGui = lp:FindFirstChild("PlayerGui")
+if pGui then
+	for _, name in ipairs({"DetectiveV1", "DetectiveV2", "DetectiveV3"}) do
+		local anterior = pGui:FindFirstChild(name)
+		if anterior then anterior:Destroy() end
+	end
+end
+
+for _, par in ipairs({guiParent, lp:FindFirstChild("PlayerGui")}) do
+	pcall(function()
+		local o = par:FindFirstChild(GUI_NAME)
+		if o then o:Destroy() end
+	end)
+end
+
+local gui = mk("ScreenGui", {
+	Name = GUI_NAME, ResetOnSpawn = false, IgnoreGuiInset = true,
+	DisplayOrder = 998, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, guiParent)
+local folder = mk("Folder", {Name = "Marcas"}, gui)
+
+local function getHRP()
+	local c = lp.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+------------------------------------------------------------
+-- Estado y conexiones
+------------------------------------------------------------
+local corriendo = true
+local globalConns = {}
+local function track(c) table.insert(globalConns, c); return c end
+
+local datos = {}        -- datos[p] = {conns, charConns, char, v}
+local rolesVistos = {}  -- rolesVistos[p] = "asesino" | "sheriff"  (pegajoso)
+
+local function desconectar(lista)
+	for _, c in ipairs(lista) do pcall(function() c:Disconnect() end) end
+	table.clear(lista)
+end
+
+------------------------------------------------------------
+-- Detección de roles (por eventos, rol pegajoso)
+------------------------------------------------------------
+local function coincide(nombre, lista)
+	nombre = nombre:lower()
+	for _, k in ipairs(lista) do
+		if nombre:find(k, 1, true) then return true end
+	end
+	return false
+end
+
+local function setRol(p, rol)
+	if rol == "asesino" or not rolesVistos[p] then
+		rolesVistos[p] = rol
+	end
+end
+
+local function revisarTool(p, t)
+	if not t:IsA("Tool") then return end
+	if coincide(t.Name, NOMBRES_ASESINO) then
+		setRol(p, "asesino")
+	elseif coincide(t.Name, NOMBRES_SHERIFF) then
+		setRol(p, "sheriff")
+	end
+end
+
+local function revisarContenedor(p, cont)
+	if not cont then return end
+	for _, t in ipairs(cont:GetChildren()) do revisarTool(p, t) end
+end
+
+local function revisarAtributo(p)
+	local role = p:GetAttribute("Role")
+	if type(role) ~= "string" then return end
+	role = role:lower()
+	if role == "asesino" or role == "murderer" then
+		setRol(p, "asesino")
+	elseif role == "sheriff" then
+		setRol(p, "sheriff")
+	end
+end
+
+------------------------------------------------------------
+-- Visuales (todo vive en tu GUI, nada dentro del personaje)
+------------------------------------------------------------
+local function quitarVisual(p)
+	local d = datos[p]
+	if not d or not d.v then return end
+	for _, i in ipairs({d.v.hl, d.v.bb}) do
+		pcall(function() i:Destroy() end)
+	end
+	d.v = nil
+end
+
+local function crearVisual(p, char)
+	quitarVisual(p)
+	local d = datos[p]
+	if not d then return end
+	local head = char:WaitForChild("Head", 5) or char:FindFirstChild("HumanoidRootPart")
+	if not head or not corriendo or d.char ~= char then return end
+
+	local hl = mk("Highlight", {
+		Name = "ESP_" .. p.UserId, Adornee = char,
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		FillTransparency = 0.55, OutlineTransparency = 0,
+	}, folder)
+	local bb = mk("BillboardGui", {
+		Name = "ESPNombre_" .. p.UserId, Adornee = head,
+		AlwaysOnTop = true, Size = UDim2.fromOffset(180, 34),
+		StudsOffset = Vector3.new(0, 3, 0),
+	}, folder)
+	local lbl = mk("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold, TextSize = 13,
+		TextStrokeTransparency = 0.3, TextColor3 = COLOR_TODOS,
+	}, bb)
+	d.v = {hl = hl, bb = bb, lbl = lbl}
+end
+
+local function alCargarPersonaje(p, char)
+	local d = datos[p]
+	if not d then return end
+	desconectar(d.charConns)
+	rolesVistos[p] = nil          -- personaje nuevo = ronda nueva
+	d.char = char
+	quitarVisual(p)
+
+	revisarAtributo(p)
+	revisarContenedor(p, char)
+	table.insert(d.charConns, char.ChildAdded:Connect(function(t) revisarTool(p, t) end))
+	task.spawn(crearVisual, p, char)
+end
+
+local function quitarJugador(p)
+	local d = datos[p]
+	if d then
+		desconectar(d.conns)
+		desconectar(d.charConns)
+		quitarVisual(p)
+	end
+	datos[p] = nil
+	rolesVistos[p] = nil
+end
+
+local function seguirJugador(p)
+	if p == lp or datos[p] then return end
+	datos[p] = {conns = {}, charConns = {}, char = nil, v = nil}
+	local d = datos[p]
+
+	table.insert(d.conns, p.CharacterAdded:Connect(function(c) alCargarPersonaje(p, c) end))
+	table.insert(d.conns, p:GetAttributeChangedSignal("Role"):Connect(function() revisarAtributo(p) end))
+
+	-- Backpack (si el juego lo replica al cliente)
+	local function engancharBackpack(bp)
+		revisarContenedor(p, bp)
+		table.insert(d.conns, bp.ChildAdded:Connect(function(t) revisarTool(p, t) end))
+	end
+	local bp = p:FindFirstChildOfClass("Backpack")
+	if bp then engancharBackpack(bp) end
+	table.insert(d.conns, p.ChildAdded:Connect(function(c)
+		if c:IsA("Backpack") then engancharBackpack(c) end
+	end))
+
+	if p.Character then alCargarPersonaje(p, p.Character) end
+end
+
+track(Players.PlayerAdded:Connect(seguirJugador))
+track(Players.PlayerRemoving:Connect(quitarJugador))
+for _, p in ipairs(Players:GetPlayers()) do seguirJugador(p) end
+
+------------------------------------------------------------
+-- Actualización (solo color, texto y visibilidad)
+------------------------------------------------------------
+local function actualizar()
+	local mine = getHRP()
+	for p, d in pairs(datos) do
+		local v = d.v
+		if v and v.hl.Parent then
+			local char = d.char
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local dist = (mine and hrp) and (mine.Position - hrp.Position).Magnitude
+			local vivo = hum and hum.Health > 0
+			local enRango = (not dist) or dist <= CFG.maxDist
+			local visible = CFG.esp and vivo and enRango
+
+			v.hl.Enabled = visible
+			v.bb.Enabled = visible and CFG.nombres
+
+			if visible then
+				local color, etiqueta = COLOR_TODOS, ""
+				if CFG.roles then
+					local rol = rolesVistos[p]
+					if rol == "asesino" then
+						color, etiqueta = COLOR_ASESINO, " | ASESINO"
+					elseif rol == "sheriff" then
+						color, etiqueta = COLOR_SHERIFF, " | SHERIFF"
+					else
+						color = COLOR_INOCENTE
+					end
+				end
+				v.hl.FillColor = color
+				v.hl.OutlineColor = color
+				v.lbl.TextColor3 = color
+				v.lbl.Text = p.DisplayName .. etiqueta
+					.. ((CFG.distancia and dist) and (" [" .. math.floor(dist) .. " studs]") or "")
+			end
+		end
+	end
+end
+
+------------------------------------------------------------
+-- Cerrar todo
+------------------------------------------------------------
+local function limpiar()
+	if not corriendo then return end
+	corriendo = false
+	desconectar(globalConns)
+	for p in pairs(datos) do quitarJugador(p) end
+end
+
+local function cerrarTodo()
+	limpiar()
+	pcall(function() gui:Destroy() end)
+end
+gui.Destroying:Connect(limpiar)
+
+------------------------------------------------------------
+-- Botón circular arrastrable + panel con pestañas
+------------------------------------------------------------
+local FAB = 44
+local fab = mk("TextButton", {
+	Size = UDim2.fromOffset(FAB, FAB), Position = UDim2.new(0, 10, 0.5, -22),
+	BackgroundColor3 = Color3.fromRGB(150, 20, 20),
+	Text = "ESP", TextColor3 = Color3.new(1, 1, 1),
+	TextSize = 13, Font = Enum.Font.GothamBold,
+	BorderSizePixel = 0, ZIndex = 30, AutoButtonColor = false,
+}, gui)
+mk("UICorner", {CornerRadius = UDim.new(1, 0)}, fab)
+mk("UIStroke", {Thickness = 2, Color = Color3.fromRGB(200, 0, 0)}, fab)
+
+local PANEL_W = 220
+local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(800, 600)
+local PANEL_H = math.clamp(vp.Y - 40, 220, 270)
+
+local panel = mk("Frame", {
+	Size = UDim2.fromOffset(PANEL_W, PANEL_H),
+	BackgroundColor3 = Color3.fromRGB(12, 10, 10), BorderSizePixel = 0,
+	Active = true, Visible = false, ZIndex = 20,
+}, gui)
+mk("UICorner", {CornerRadius = UDim.new(0, 10)}, panel)
+mk("UIStroke", {Color = Color3.fromRGB(180, 0, 0), Thickness = 1.5}, panel)
+
+local function colocarPanel()
+	local sc = gui.AbsoluteSize
+	local x = fab.AbsolutePosition.X + FAB + 6
+	if x + PANEL_W > sc.X then x = fab.AbsolutePosition.X - PANEL_W - 6 end
+	local y = math.clamp(fab.AbsolutePosition.Y, 0, math.max(0, sc.Y - PANEL_H))
+	panel.Position = UDim2.fromOffset(math.max(0, x), y)
+end
+
+local function setPanel(v)
+	panel.Visible = v
+	fab.BackgroundColor3 = v and Color3.fromRGB(150, 20, 20) or Color3.fromRGB(80, 0, 0)
+	if v then colocarPanel() end
+end
+setPanel(false)
+
+-- Toque corto abre/cierra, arrastrar mueve
+local fDrag, fStart, fOrigin, fMoved = false, nil, nil, false
+fab.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		fDrag, fMoved = true, false
+		fStart, fOrigin = i.Position, fab.AbsolutePosition
+	end
+end)
+track(UIS.InputChanged:Connect(function(i)
+	if not fDrag then return end
+	if i.UserInputType ~= Enum.UserInputType.Touch
+		and i.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+	local d = i.Position - fStart
+	if d.Magnitude > 8 then fMoved = true end
+	if fMoved then
+		local sc = gui.AbsoluteSize
+		fab.Position = UDim2.fromOffset(
+			math.clamp(fOrigin.X + d.X, 0, math.max(0, sc.X - FAB)),
+			math.clamp(fOrigin.Y + d.Y, 0, math.max(0, sc.Y - FAB)))
+		if panel.Visible then colocarPanel() end
+	end
+end))
+track(UIS.InputEnded:Connect(function(i)
+	if not fDrag then return end
+	if i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		fDrag = false
+		if not fMoved then setPanel(not panel.Visible) end
+	end
+end))
+
+------------------------------------------------------------
+-- Pestañas
+------------------------------------------------------------
+local COLOR_ON  = Color3.fromRGB(150, 20, 20)
+local COLOR_OFF = Color3.fromRGB(50, 40, 40)
+local C_ROW     = Color3.fromRGB(22, 14, 14)
+local C_TEXT    = Color3.fromRGB(235, 235, 245)
+
+local tabBar = mk("Frame", {
+	Size = UDim2.new(1, -12, 0, 28), Position = UDim2.fromOffset(6, 6),
+	BackgroundTransparency = 1, ZIndex = 21,
+}, panel)
+mk("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+}, tabBar)
+
+local pages, tabBtns = {}, {}
+local function showTab(nombre)
+	for n, pg in pairs(pages) do pg.Visible = (n == nombre) end
+	for n, b in pairs(tabBtns) do
+		b.BackgroundColor3 = (n == nombre) and COLOR_ON or COLOR_OFF
+	end
+end
+local function mkTab(orden, nombre, texto)
+	local b = mk("TextButton", {
+		LayoutOrder = orden, Size = UDim2.new(1/4, -3, 1, 0),
+		BackgroundColor3 = COLOR_OFF, Text = texto,
+		TextColor3 = Color3.new(1, 1, 1), TextSize = 11,
+		Font = Enum.Font.GothamBold, BorderSizePixel = 0, ZIndex = 22,
+	}, tabBar)
+	mk("UICorner", {CornerRadius = UDim.new(0, 7)}, b)
+	b.Activated:Connect(function() showTab(nombre) end)
+	tabBtns[nombre] = b
+end
+mkTab(1, "esp", "👁 ESP")
+mkTab(2, "tp", "🌀 TP")
+mkTab(3, "jug", "⚡ JUG")
+mkTab(4, "det", "DET")
+
+------------------------------------------------------------
+-- Pestaña ESP
+------------------------------------------------------------
+local espPage = mk("ScrollingFrame", {
+	Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
+	BackgroundTransparency = 1, BorderSizePixel = 0,
+	ScrollBarThickness = 4, ScrollBarImageColor3 = Color3.fromRGB(180, 0, 0),
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	ElasticBehavior = Enum.ElasticBehavior.Never, ZIndex = 21,
+}, panel)
+mk("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, espPage)
+mk("UIPadding", {PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 4)}, espPage)
+pages.esp = espPage
+
+local function mkBtn(orden, texto, color, onClick)
+	local b = mk("TextButton", {
+		LayoutOrder = orden, Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = color, Text = texto,
+		TextColor3 = Color3.new(1, 1, 1), TextSize = 11,
+		Font = Enum.Font.GothamBold, BorderSizePixel = 0, ZIndex = 22,
+	}, espPage)
+	mk("UICorner", {CornerRadius = UDim.new(0, 7)}, b)
+	b.Activated:Connect(function() onClick(b) end)
+	return b
+end
+
+local function mkToggle(orden, nombre, clave)
+	local function pintar(b)
+		b.Text = nombre .. ": " .. (CFG[clave] and "ON" or "OFF")
+		b.BackgroundColor3 = CFG[clave] and COLOR_ON or COLOR_OFF
+	end
+	local b = mkBtn(orden, "", COLOR_OFF, function(btn)
+		CFG[clave] = not CFG[clave]
+		pintar(btn)
+		pcall(actualizar)
+	end)
+	pintar(b)
+end
+
+mkToggle(1, "ESP", "esp")
+mkToggle(2, "ROLES", "roles")
+mkToggle(3, "NOMBRES", "nombres")
+mkToggle(4, "DISTANCIA", "distancia")
+
+local function textoAlcance()
+	return "ALCANCE: " .. (CFG.maxDist == math.huge and "∞" or tostring(CFG.maxDist))
+end
+mkBtn(5, textoAlcance(), Color3.fromRGB(70, 30, 30), function(btn)
+	local idx = table.find(ALCANCES, CFG.maxDist) or 1
+	CFG.maxDist = ALCANCES[idx % #ALCANCES + 1]
+	btn.Text = textoAlcance()
+	pcall(actualizar)
+end)
+
+mkBtn(6, "CERRAR TODO", Color3.fromRGB(65, 35, 35), cerrarTodo)
+
+------------------------------------------------------------
+-- Pestaña TP
+------------------------------------------------------------
+local tpPage = mk("Frame", {
+	Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
+	BackgroundTransparency = 1, Visible = false, ZIndex = 21,
+}, panel)
+pages.tp = tpPage
+
+local statusLbl = mk("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 18), Position = UDim2.new(0, 0, 1, -18),
+	BackgroundTransparency = 1, Text = "",
+	TextColor3 = Color3.fromRGB(200, 150, 150),
+	TextSize = 11, Font = Enum.Font.Gotham,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 22,
+}, tpPage)
+local statusToken = 0
+local function setStatus(txt)
+	statusToken += 1
+	local my = statusToken
+	statusLbl.Text = txt
+	task.delay(4, function()
+		if my == statusToken and statusLbl.Parent then statusLbl.Text = "" end
+	end)
+end
+
+local plScroll = mk("ScrollingFrame", {
+	Size = UDim2.new(1, 0, 1, -84), Position = UDim2.fromOffset(0, 0),
+	BackgroundColor3 = Color3.fromRGB(16, 10, 10), BorderSizePixel = 0,
+	ScrollBarThickness = 5, ScrollBarImageColor3 = Color3.fromRGB(180, 0, 0),
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	ElasticBehavior = Enum.ElasticBehavior.Never, ZIndex = 22,
+}, tpPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 7)}, plScroll)
+mk("UIListLayout", {Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder}, plScroll)
+mk("UIPadding", {PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3),
+	PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 3)}, plScroll)
+
+local function tpA(p)
+	local root = getHRP()
+	local targetRoot = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+	if root and targetRoot then
+		root.CFrame = targetRoot.CFrame * CFrame.new(3, 0, 0)
+		setStatus("✅ Teletransportado a " .. p.Name)
+	else
+		setStatus("⚠️ No se pudo ir a " .. p.Name)
+	end
+end
+
+local function refreshPlayers()
+	if not plScroll.Parent then return 0 end
+	for _, c in ipairs(plScroll:GetChildren()) do
+		if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end
+	end
+
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp and p.Parent == Players then table.insert(list, p) end
+	end
+	table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+
+	if #list == 0 then
+		mk("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1,
+			Text = "Sin otros jugadores",
+			TextColor3 = Color3.fromRGB(120, 120, 140),
+			TextSize = 11, Font = Enum.Font.Gotham, ZIndex = 24,
+		}, plScroll)
+		return 0
+	end
+
+	for idx, p in ipairs(list) do
+		local label = (p.DisplayName ~= p.Name)
+			and (p.DisplayName .. " (@" .. p.Name .. ")") or p.Name
+		local pb = mk("TextButton", {
+			LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 32),
+			BackgroundColor3 = C_ROW,
+			Text = "  🌀 " .. label, TextColor3 = C_TEXT,
+			TextSize = 11, Font = Enum.Font.Gotham,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			BorderSizePixel = 0, ZIndex = 24,
+		}, plScroll)
+		mk("UICorner", {CornerRadius = UDim.new(0, 5)}, pb)
+		pb.Activated:Connect(function() tpA(p) end)
+	end
+	return #list
+end
+
+local refreshBtn = mk("TextButton", {
+	Size = UDim2.new(1, 0, 0, 28), Position = UDim2.new(0, 0, 1, -50),
+	BackgroundColor3 = Color3.fromRGB(50, 20, 20),
+	Text = "🔄  Actualizar lista", TextColor3 = C_TEXT,
+	TextSize = 11, Font = Enum.Font.GothamBold,
+	BorderSizePixel = 0, ZIndex = 22,
+}, tpPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 7)}, refreshBtn)
+refreshBtn.Activated:Connect(function()
+	local n = refreshPlayers()
+	setStatus("✅ Lista actualizada — " .. n .. " jugador(es)")
+end)
+
+refreshPlayers()
+track(Players.PlayerAdded:Connect(function() task.defer(refreshPlayers) end))
+track(Players.PlayerRemoving:Connect(function() task.wait(0.2); refreshPlayers() end))
+
+------------------------------------------------------------
+-- Pestana JUGADOR (aislada: si falla, ESP y TP siguen funcionando)
+------------------------------------------------------------
+local JUG_SRC = [==[
+local mk, track, panel, pages, COLOR_ON, COLOR_OFF, lp, UIS, RunService, gui = ...
+
+------------------------------------------------------------
+-- Pestana JUGADOR (velocidad, salto-vuelo, noclip)
+------------------------------------------------------------
+local JUG = {
+	speed = false, extra = 4, base = 16, baseHum = nil,  -- extra = puntos sobre la velocidad normal (1-100)
+	vuelo = false, subida = 50,                          -- subida = velocidad de ascenso (studs/s)
+	noclip = false,
+}
+
+local jugPage = mk("ScrollingFrame", {
+	Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
+	BackgroundTransparency = 1, BorderSizePixel = 0,
+	ScrollBarThickness = 4, ScrollBarImageColor3 = Color3.fromRGB(180, 0, 0),
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	ElasticBehavior = Enum.ElasticBehavior.Never, ZIndex = 21,
+}, panel)
+mk("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, jugPage)
+mk("UIPadding", {PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 4)}, jugPage)
+pages.jug = jugPage
+
+local function mkJugBtn(orden, texto, color, onClick)
+	local b = mk("TextButton", {
+		LayoutOrder = orden, Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = color, Text = texto,
+		TextColor3 = Color3.new(1, 1, 1), TextSize = 11,
+		Font = Enum.Font.GothamBold, BorderSizePixel = 0, ZIndex = 22,
+	}, jugPage)
+	mk("UICorner", {CornerRadius = UDim.new(0, 7)}, b)
+	b.Activated:Connect(function() onClick(b) end)
+	return b
+end
+
+local function mkJugToggle(orden, nombre, clave, alCambiar)
+	local function pintar(b)
+		b.Text = nombre .. ": " .. (JUG[clave] and "ON" or "OFF")
+		b.BackgroundColor3 = JUG[clave] and COLOR_ON or COLOR_OFF
+	end
+	local b = mkJugBtn(orden, "", COLOR_OFF, function(btn)
+		JUG[clave] = not JUG[clave]
+		pintar(btn)
+		if alCambiar then alCambiar(JUG[clave]) end
+	end)
+	pintar(b)
+end
+
+local function getHum()
+	local c = lp.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+-- Vuelo: sin estados de salto/caida el personaje mantiene la pose normal (brazos abajo)
+local function estadosVuelo(hum, activo)
+	pcall(function()
+		hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, not activo)
+		hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, not activo)
+	end)
+end
+
+local function restaurarColision()
+	local char = lp.Character
+	if not char then return end
+	for _, n in ipairs({"HumanoidRootPart", "Head", "Torso", "UpperTorso", "LowerTorso"}) do
+		local p = char:FindFirstChild(n)
+		if p and p:IsA("BasePart") then p.CanCollide = true end
+	end
+end
+
+-- Detectar el boton de saltar mantenido (movil)
+local saltoBtn = false
+task.spawn(function()
+	local ok, btn = pcall(function()
+		return lp:WaitForChild("PlayerGui"):WaitForChild("TouchGui", 5)
+			:WaitForChild("TouchControlFrame", 5):WaitForChild("JumpButton", 5)
+	end)
+	if not ok or not btn then return end
+	track(btn.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch then
+			saltoBtn = true
+			local c
+			c = i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then
+					saltoBtn = false
+					c:Disconnect()
+				end
+			end)
+		end
+	end))
+	track(btn.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch then saltoBtn = false end
+	end))
+end)
+
+-- Boton VELOCIDAD (ON/OFF)
+mkJugToggle(1, "VELOCIDAD", "speed", function(on)
+	local hum = getHum()
+	if not hum then return end
+	if on then
+		JUG.base, JUG.baseHum = hum.WalkSpeed, hum
+	else
+		hum.WalkSpeed = JUG.base
+	end
+end)
+
+-- Barra 1-100 (puntos extra sobre la velocidad normal)
+local sliderBox = mk("Frame", {
+	LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 58),
+	BackgroundColor3 = Color3.fromRGB(50, 20, 20), BorderSizePixel = 0, ZIndex = 22,
+}, jugPage)
+mk("UICorner", {CornerRadius = UDim.new(0, 7)}, sliderBox)
+
+local sliderLbl = mk("TextLabel", {
+	Size = UDim2.new(1, -12, 0, 18), Position = UDim2.fromOffset(6, 4),
+	BackgroundTransparency = 1, Text = "", TextColor3 = Color3.new(1, 1, 1),
+	TextSize = 11, Font = Enum.Font.GothamBold,
+	TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 23,
+}, sliderBox)
+
+local barra = mk("Frame", {
+	Position = UDim2.fromOffset(36, 28), Size = UDim2.new(1, -72, 0, 24),
+	BackgroundColor3 = Color3.fromRGB(20, 10, 10), BorderSizePixel = 0, ZIndex = 23,
+}, sliderBox)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, barra)
+local fill = mk("Frame", {
+	Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(170, 25, 25),
+	BorderSizePixel = 0, ZIndex = 24,
+}, barra)
+mk("UICorner", {CornerRadius = UDim.new(0, 6)}, fill)
+
+local function pintarSlider()
+	fill.Size = UDim2.new((JUG.extra - 1) / 99, 0, 1, 0)
+	sliderLbl.Text = "VELOCIDAD EXTRA: +" .. JUG.extra
+end
+local function setExtra(n)
+	JUG.extra = math.clamp(math.floor(n + 0.5), 1, 100)
+	pintarSlider()
+end
+pintarSlider()
+
+local function mkMini(texto, pos, delta)
+	local b = mk("TextButton", {
+		Position = pos, Size = UDim2.fromOffset(26, 24),
+		BackgroundColor3 = Color3.fromRGB(80, 25, 25), Text = texto,
+		TextColor3 = Color3.new(1, 1, 1), TextSize = 14,
+		Font = Enum.Font.GothamBold, BorderSizePixel = 0, ZIndex = 23,
+	}, sliderBox)
+	mk("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
+	b.Activated:Connect(function() setExtra(JUG.extra + delta) end)
+end
+mkMini("-", UDim2.fromOffset(6, 28), -1)
+mkMini("+", UDim2.new(1, -32, 0, 28), 1)
+
+local arrastrandoBarra = false
+local function desdeX(x)
+	local w = barra.AbsoluteSize.X
+	if w <= 0 then return end
+	setExtra(1 + math.clamp((x - barra.AbsolutePosition.X) / w, 0, 1) * 99)
+end
+barra.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		arrastrandoBarra = true
+		desdeX(i.Position.X)
+	end
+end)
+track(UIS.InputChanged:Connect(function(i)
+	if not arrastrandoBarra then return end
+	if i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseMovement then
+		desdeX(i.Position.X)
+	end
+end))
+track(UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		arrastrandoBarra = false
+	end
+end))
+
+-- Salto infinito y noclip
+mkJugToggle(3, "SALTO INFINITO", "vuelo")
+
+mkJugToggle(4, "NOCLIP", "noclip", function(on)
+	if not on then restaurarColision() end
+end)
+
+-- Bucles
+local volando, volandoHum = false, nil
+track(RunService.Heartbeat:Connect(function()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp then return end
+
+	if JUG.speed then
+		if JUG.baseHum ~= hum then JUG.baseHum, JUG.base = hum, hum.WalkSpeed end
+		hum.WalkSpeed = JUG.base + JUG.extra
+	end
+
+	if volando and volandoHum ~= hum then volando = false end  -- reaparecio
+
+	local presionado = saltoBtn or hum.Jump or UIS:IsKeyDown(Enum.KeyCode.Space)
+	local quiere = JUG.vuelo and hum.Health > 0 and presionado
+
+	if quiere then
+		if not volando then
+			volando, volandoHum = true, hum
+			estadosVuelo(hum, true)
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+		end
+		local v = hrp.AssemblyLinearVelocity
+		hrp.AssemblyLinearVelocity = Vector3.new(v.X, JUG.subida, v.Z)
+	elseif volando then
+		volando = false
+		estadosVuelo(hum, false)
+	end
+end))
+
+track(RunService.Stepped:Connect(function()
+	if not JUG.noclip then return end
+	local char = lp.Character
+	if not char then return end
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then p.CanCollide = false end
+	end
+end))
+
+-- Al cerrar todo: dejar el personaje como estaba
+gui.Destroying:Connect(function()
+	local hum = getHum()
+	if hum then
+		if JUG.speed then hum.WalkSpeed = JUG.base end
+		estadosVuelo(hum, false)
+	end
+	if JUG.noclip then restaurarColision() end
+end)
+]==]
+
+local okJug, errJug = pcall(function()
+	local f, cerr = loadstring(JUG_SRC)
+	if not f then error("compilacion: " .. tostring(cerr), 0) end
+	f(mk, track, panel, pages, COLOR_ON, COLOR_OFF, lp, UIS, RunService, gui)
+end)
+if not okJug then
+	warn("[JUG] " .. tostring(errJug))
+	if pages.jug then pcall(function() pages.jug:Destroy() end) end
+	pages.jug = mk("Frame", {
+		Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 21,
+	}, panel)
+	mk("TextLabel", {
+		Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+		Text = "Error al cargar JUG:\n" .. tostring(errJug),
+		TextColor3 = Color3.fromRGB(255, 120, 120), TextSize = 10,
+		Font = Enum.Font.Gotham, TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 22,
+	}, pages.jug)
+end
+
+------------------------------------------------------------
+-- Pestaña DET (observaciones con luz, antes y después)
+------------------------------------------------------------
+do
+	local pg = lp:WaitForChild("PlayerGui")
+	local D = {
+		on = true, before = {}, results = {}, learned = {},
+		phase = nil, round = nil, lastLight = 0, darkSeen = false,
+		afterStart = 0, candidate = nil, victim = nil,
+	}
+	local D_MIN_MOVE = 3 -- Umbral orientativo, no determina culpabilidad.
+	local D_MAX_AGE = 1.5 -- Última observación útil antes del apagón.
+	local D_AFTER_WINDOW = 1.2 -- Primeras observaciones tras volver las luces.
+
+	local detPage = mk("Frame", {
+		Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 21,
+	}, panel)
+	pages.det = detPage
+
+	local function detText(clase, texto, y, h, color)
+		local isButton = clase == "TextButton"
+		local obj = mk(clase, {
+			Size = UDim2.new(1, 0, 0, h), Position = UDim2.fromOffset(0, y),
+			Text = texto, TextColor3 = C_TEXT, Font = Enum.Font.GothamBold,
+			TextScaled = true, TextWrapped = true, BorderSizePixel = 0,
+			BackgroundColor3 = color or C_ROW,
+			BackgroundTransparency = isButton and 0 or 1, ZIndex = 22,
+		}, detPage)
+		mk("UITextSizeConstraint", {MinTextSize = 8, MaxTextSize = 13}, obj)
+		if isButton then mk("UICorner", {CornerRadius = UDim.new(0, 6)}, obj) end
+		return obj
+	end
+
+	local dtToggle = detText("TextButton", "DETECTIVE: ON", 0, 30,
+		Color3.fromRGB(25, 115, 65))
+	local dtStatus = detText("TextLabel", "Esperando fase...", 33, 37)
+	dtStatus.TextColor3 = Color3.fromRGB(200, 195, 195)
+	local dtResults = detText("TextLabel", "Sin observaciones", 72, 64)
+	dtResults.TextColor3 = Color3.fromRGB(255, 215, 100)
+	dtResults.TextXAlignment = Enum.TextXAlignment.Left
+	dtResults.TextYAlignment = Enum.TextYAlignment.Top
+	-- Anclado al pie para que no se corte en móviles.
+	local dtLearn = detText("TextButton", "RECONOCER FASE DE LUZ", 0, 28, COLOR_OFF)
+	dtLearn.Position = UDim2.new(0, 0, 1, -28)
+	dtLearn.Visible = false
+	dtResults.Size = UDim2.new(1, 0, 1, -102)
+
+	local function resetRound()
+		D.before = {}
+		D.results = {}
+		D.lastLight = 0
+		D.darkSeen = false
+		D.afterStart = 0
+		D.victim = nil
+	end
+
+	local function normalize(s)
+		s = tostring(s or ""):lower():gsub("<[^>]+>", "")
+		for _, pair in ipairs({
+			{"á","a"}, {"é","e"}, {"í","i"}, {"ó","o"}, {"ú","u"},
+			{"Á","a"}, {"É","e"}, {"Í","i"}, {"Ó","o"}, {"Ú","u"},
+			{"¡",""}, {"¿",""},
+		}) do
+			s = s:gsub(pair[1], pair[2])
+		end
+		s = s:gsub("%s+", " "):match("^%s*(.-)%s*$")
+		return (s:gsub("[.!?]+$", ""))
+	end
+
+	local PHASES = {
+		["roles"] = "ROLES",
+		["exploration"] = "LIGHT", ["exploracion"] = "LIGHT",
+		["explore"] = "LIGHT", ["explorar"] = "LIGHT",
+		["free roam"] = "LIGHT", ["freeroam"] = "LIGHT",
+		["free time"] = "LIGHT", ["tiempo libre"] = "LIGHT",
+		["hiding"] = "LIGHT", ["hide"] = "LIGHT", ["esconderse"] = "LIGHT",
+		["hide time"] = "LIGHT", ["tiempo para esconderse"] = "LIGHT",
+		["preparation"] = "LIGHT", ["preparacion"] = "LIGHT",
+		["lights on"] = "LIGHT", ["luces encendidas"] = "LIGHT",
+		["blackout"] = "DARK", ["lights out"] = "DARK",
+		["apagon"] = "DARK", ["oscuridad"] = "DARK",
+		["murder phase"] = "DARK", ["asesinato"] = "DARK",
+		["las luces se apagan"] = "DARK", ["the lights go out"] = "DARK",
+		["el asesino esta suelto"] = "DARK",
+		["the murderer is on the loose"] = "DARK",
+		["the killer is on the loose"] = "DARK",
+		["alguien ha sido asesinado"] = "DARK",
+		["someone has been murdered"] = "DARK",
+		["someone has been killed"] = "DARK",
+		["aftermath"] = "AFTER", ["consecuencias"] = "AFTER",
+		["las luces regresan"] = "AFTER", ["the lights return"] = "AFTER",
+		["the lights come back on"] = "AFTER",
+		["confrontation"] = "VOTE", ["enfrentamiento"] = "VOTE",
+		["voting"] = "VOTE", ["votacion"] = "VOTE",
+		["game over"] = "END", ["game ended"] = "END",
+		["partida terminada"] = "END",
+	}
+	local PRIORITY = {DARK = 6, ROLES = 5, END = 5, AFTER = 4, VOTE = 3, LIGHT = 2}
+	local PUBLIC_LABELS_TO_SKIP = {
+		["murderer"] = true, ["asesino"] = true, ["inocente"] = true,
+		["innocent"] = true, ["murderers remaining"] = true,
+		["asesinos restantes"] = true, ["bienvenido a la sociedad"] = true,
+		["welcome to the society"] = true,
+	}
+
+	local function uiVisible(o, viewport)
+		if o.TextTransparency >= 0.95 or o.AbsoluteSize.X <= 0 or o.AbsoluteSize.Y <= 0 then
+			return false
+		end
+		local pos, size = o.AbsolutePosition, o.AbsoluteSize
+		if pos.X + size.X <= 0 or pos.Y + size.Y <= 0
+			or pos.X >= viewport.X or pos.Y >= viewport.Y then
+			return false
+		end
+		local a = o
+		while a and a ~= pg do
+			if a:IsA("GuiObject") and not a.Visible then return false end
+			if a:IsA("ScreenGui") and not a.Enabled then return false end
+			if a:IsA("CanvasGroup") and a.GroupTransparency >= 0.95 then return false end
+			a = a.Parent
+		end
+		return true
+	end
+
+	local function resolvePlayer(name)
+		local found
+		for p in pairs(datos) do
+			if normalize(p.Name) == name or normalize(p.DisplayName) == name then
+				if found and found ~= p then return nil end
+				found = p
+			end
+		end
+		return found
+	end
+
+	local function readPublic()
+		local cam = workspace.CurrentCamera
+		if not cam then return nil, nil, nil, nil end
+		local viewport = cam.ViewportSize
+		local phase, round, candidate, anchor
+		local candidateScore = math.huge
+		local rightLabels = {}
+		local function consider(text, cx, cy, boxPos)
+			if text == "" then return end
+			local n = text:match("ronda%s+(%d+)") or text:match("round%s+(%d+)")
+			if n and cy < viewport.Y * 0.32 and cx > viewport.X * 0.25
+				and cx < viewport.X * 0.75 then round = tonumber(n) end
+
+			-- Los avisos públicos de oscuridad pueden estar en el centro inferior.
+			local central = cx > viewport.X * 0.25 and cx < viewport.X * 0.75
+			local header = central and cy < viewport.Y * 0.30
+			local f = PHASES[text]
+			if not f and D.learned[text] then f = "LIGHT" end
+			if f and (header or (f == "DARK" and central)) then
+				if not phase or PRIORITY[f] > PRIORITY[phase] then phase = f end
+			end
+
+			-- Identifica una fase pública desconocida cerca del encabezado.
+			-- Nunca supone que un texto desconocido significa que hay luz.
+			if header and cy < viewport.Y * 0.18
+				and not PUBLIC_LABELS_TO_SKIP[text] and not n and not f
+				and not text:match("^%d+:%d+$") and not text:match("^%d+$")
+				and #text >= 3 and #text <= 42 then
+				local score = math.abs(cx / viewport.X - 0.48) * 4
+					+ math.abs(cy / viewport.Y - 0.09)
+				if score < candidateScore then candidateScore, candidate = score, text end
+			end
+
+			if cx > viewport.X * 0.62 and cy < viewport.Y * 0.46 then
+				table.insert(rightLabels, {text = text, pos = boxPos})
+				if text == "murderer" or text == "asesino" then anchor = boxPos end
+			end
+		end
+
+		for _, root in ipairs(pg:GetChildren()) do
+			if root ~= gui and root:IsA("ScreenGui")
+				and not root.Name:match("^DetectiveV") then
+				for _, o in ipairs(root:GetDescendants()) do
+					if (o:IsA("TextLabel") or o:IsA("TextButton"))
+						and uiVisible(o, viewport) then
+						local pos = o.AbsolutePosition
+						local center = pos + o.AbsoluteSize / 2
+						-- Admite textos con fase y ronda en una misma etiqueta.
+						for line in o.Text:gmatch("[^\r\n]+") do
+							consider(normalize(line), center.X, center.Y, center)
+						end
+					end
+				end
+			end
+		end
+
+		local victim
+		if phase == "AFTER" and anchor then
+			local best = math.huge
+			for _, e in ipairs(rightLabels) do
+				if e.pos.X > anchor.X and math.abs(e.pos.Y - anchor.Y) < viewport.Y * 0.10 then
+					local p = resolvePlayer(e.text)
+					if p then
+						local dist = (e.pos - anchor).Magnitude
+						if dist < best then best, victim = dist, p end
+					end
+				end
+			end
+		end
+		return phase, round, candidate, victim
+	end
+
+	-- Reutiliza la tabla de personajes de ESP, pero exige que la parte
+	-- esté en la cámara y que la escena no esté ocluida.
+	-- No consulta personajes en DARK ni en fases sin reconocer.
+	local function visiblePoint(p, allowDead, requiredPart)
+		local d = datos[p]
+		local char = d and d.char
+		local cam = workspace.CurrentCamera
+		if not char or char ~= p.Character or not cam then return nil end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum or (allowDead and hum.Health > 0) or (not allowDead and hum.Health <= 0) then
+			return nil
+		end
+		local ray = RaycastParams.new()
+		ray.FilterType = Enum.RaycastFilterType.Exclude
+		ray.FilterDescendantsInstances = lp.Character and {lp.Character} or {}
+		local names = requiredPart and {requiredPart} or {"Head", "UpperTorso", "Torso"}
+		for _, name in ipairs(names) do
+			local part = char:FindFirstChild(name)
+			if part and part:IsA("BasePart") and part.Transparency < 0.95 then
+				local v, onScreen = cam:WorldToViewportPoint(part.Position)
+				if onScreen and v.Z > 0 then
+					local origin = cam.CFrame.Position
+					local hit = workspace:Raycast(origin, part.Position - origin, ray)
+					if not hit or hit.Instance:IsDescendantOf(char) then
+						return part.Position, char, name
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function count(t)
+		local n = 0
+		for _ in pairs(t) do n += 1 end
+		return n
+	end
+
+	local function captureLight(now)
+		D.lastLight = now
+		for p in pairs(datos) do
+			local pos, char, part = visiblePoint(p, false)
+			if pos then
+				D.before[p.UserId] = {pos = pos, char = char, part = part, t = now}
+			end
+		end
+	end
+
+	local function compareAfter(now, victim)
+		if not D.darkSeen or D.lastLight == 0 or now - D.afterStart > D_AFTER_WINDOW then return end
+		local body = victim and visiblePoint(victim, true)
+		for p in pairs(datos) do
+			local prev = D.before[p.UserId]
+			if p ~= victim and prev and not D.results[p.UserId]
+				and D.lastLight - prev.t <= D_MAX_AGE then
+				local pos, char = visiblePoint(p, false, prev.part)
+				if pos and char == prev.char then
+					D.results[p.UserId] = {
+						name = p.DisplayName, delta = (pos - prev.pos).Magnitude,
+						near = body and (pos - body).Magnitude or nil,
+					}
+				end
+			end
+		end
+	end
+
+	local function renderResults()
+		local list = {}
+		for _, d in pairs(D.results) do table.insert(list, d) end
+		table.sort(list, function(a, b) return a.delta > b.delta end)
+		if #list == 0 then
+			dtResults.Text = "Sin datos comparables. Hace falta ver al mismo jugador antes y despues."
+			return
+		end
+		local rows = {}
+		for i = 1, math.min(3, #list) do
+			local d = list[i]
+			local tag = d.delta >= D_MIN_MOVE and "Mov." or "Est."
+			local name = d.name
+			local suffix = ""
+			if d.near and d.near <= 30 then suffix = " | V:" .. math.floor(d.near) end
+			table.insert(rows, string.format("%s %s: %.1f studs%s", tag, name, d.delta, suffix))
+		end
+		dtResults.Text = table.concat(rows, "\n")
+	end
+
+	dtToggle.Activated:Connect(function()
+		D.on = not D.on
+		resetRound()
+		D.phase, D.round, D.candidate = nil, nil, nil
+		dtToggle.Text = D.on and "DETECTIVE: ON" or "DETECTIVE: OFF"
+		dtToggle.BackgroundColor3 = D.on and Color3.fromRGB(25, 115, 65) or COLOR_OFF
+		dtStatus.Text = D.on and "Esperando fase..." or "Desactivado"
+		dtResults.Text = "Sin observaciones"
+		dtLearn.Visible = false
+	end)
+
+	dtLearn.Activated:Connect(function()
+		-- Confirmación puntual del usuario: sólo aprende el texto del encabezado
+		-- cuando se está observando una fase con luces encendidas.
+		local f, _, candidate = readPublic()
+		local canLearn = not D.darkSeen or D.phase == "AFTER" or D.phase == "VOTE" or D.phase == "END"
+		if D.on and not f and canLearn and candidate and candidate == D.candidate then
+			D.learned[candidate] = true
+			resetRound()
+			D.phase = nil
+			dtStatus.Text = "Fase de luz aprendida: " .. candidate
+			dtLearn.Visible = false
+		end
+	end)
+
+	local function updateDetector()
+		local phase, round, candidate, victim = readPublic()
+		local now = os.clock()
+		D.candidate = candidate
+		local canLearn = not D.darkSeen or D.phase == "AFTER" or D.phase == "VOTE" or D.phase == "END"
+		dtLearn.Visible = D.on and phase == nil and candidate ~= nil and canLearn
+
+		if not phase then
+			dtStatus.Text = "Fase: " .. (candidate or "no reconocida")
+			if next(D.results) then
+				renderResults()
+			elseif candidate and canLearn then
+				dtResults.Text = "Si las luces estan encendidas, reconoce esa fase una sola vez."
+			else
+				dtResults.Text = "Sin lectura de posiciones en esta fase."
+			end
+			return
+		end
+
+		local newRound = round ~= nil and D.round ~= nil and round ~= D.round
+		if round then D.round = round end
+
+		if phase == "ROLES" then
+			if D.phase ~= "ROLES" then resetRound(); D.round = round end
+			dtStatus.Text = "ROLES | Nueva partida"
+			dtResults.Text = "Esperando fase de luz..."
+		elseif phase == "LIGHT" then
+			if D.phase == "VOTE" or D.phase == "END" or D.phase == "AFTER" or newRound then
+				resetRound()
+			end
+			-- No vuelve a muestrear al aparecer un texto transitorio
+			-- de luz antes de que las consecuencias estén confirmadas.
+			if not D.darkSeen then
+				captureLight(now)
+			end
+			dtStatus.Text = "LUZ | Observados: " .. count(D.before)
+			dtResults.Text = "Guardando solo posiciones observables."
+		elseif phase == "DARK" then
+			if not D.darkSeen then
+				if D.lastLight == 0 or now - D.lastLight > 3 then D.before = {}; D.lastLight = 0 end
+				D.darkSeen = true
+			end
+			dtStatus.Text = "APAGON | Guardados: " .. count(D.before)
+			dtResults.Text = "Sin seguimiento durante la oscuridad."
+		elseif phase == "AFTER" then
+			if D.phase ~= "AFTER" then
+				D.afterStart = now
+				D.results = {}
+			end
+			D.victim = victim or D.victim
+			compareAfter(now, D.victim)
+			dtStatus.Text = "CONSECUENCIAS | Comparados: " .. count(D.results)
+			if D.victim then dtStatus.Text ..= "\nVictima: " .. D.victim.DisplayName end
+			renderResults()
+		elseif phase == "VOTE" then
+			dtStatus.Text = "VOTACION | Comparados: " .. count(D.results)
+			renderResults()
+		elseif phase == "END" then
+			if D.phase ~= "END" then resetRound() end
+			dtStatus.Text = "PARTIDA TERMINADA"
+			dtResults.Text = "Esperando nueva partida."
+		end
+		D.phase = phase
+	end
+
+	task.spawn(function()
+		while corriendo and detPage.Parent do
+			if D.on then
+				local ok, err = pcall(updateDetector)
+				if not ok then
+					dtStatus.Text = "Error del detector"
+					dtResults.Text = tostring(err)
+					warn("[DET] " .. tostring(err))
+					D.on = false
+					dtToggle.Text = "DETECTIVE: OFF"
+					dtToggle.BackgroundColor3 = COLOR_OFF
+				end
+			end
+			task.wait(0.3)
+		end
+	end)
+end
+
+showTab("esp")
+
+------------------------------------------------------------
+-- Inicio
+------------------------------------------------------------
+task.spawn(function()
+	while corriendo do
+		local ok, err = pcall(actualizar)
+		if not ok then warn("[ESP] " .. tostring(err)) end
+		task.wait(0.3)
+	end
+end)
+
+print("[ESP+TP+JUG+DET] v7 cargado | toca ESP para abrir")
