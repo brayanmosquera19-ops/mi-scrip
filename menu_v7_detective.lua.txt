@@ -1,4 +1,4 @@
--- ESP + ROLES + NOMBRES + TP + JUGADOR + DETECTIVE (v7)
+-- ESP + ROLES + NOMBRES + TP + JUGADOR + DETECTIVE (v8)
 local Players    = game:GetService("Players")
 local UIS        = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -826,238 +826,141 @@ if not okJug then
 end
 
 ------------------------------------------------------------
--- Pestaña DET (observaciones con luz, antes y después)
+-- DET V8: compara observaciones con luz, sin leer frases.
+-- Solo para entornos de prueba autorizados.
 ------------------------------------------------------------
 do
 	local pg = lp:WaitForChild("PlayerGui")
-	local D = {
-		on = true, before = {}, results = {}, learned = {},
-		phase = nil, round = nil, lastLight = 0, darkSeen = false,
-		afterStart = 0, candidate = nil, victim = nil,
-	}
-	local D_MIN_MOVE = 3 -- Umbral orientativo, no determina culpabilidad.
-	local D_MAX_AGE = 1.5 -- Última observación útil antes del apagón.
-	local D_AFTER_WINDOW = 1.2 -- Primeras observaciones tras volver las luces.
+	local SAMPLE = 0.2
+	local REVEAL_WINDOW = 1.2
+	local MOVE_THRESHOLD = 3
+	local MAX_OBSERVATION_AGE = 0.8
 
+	local D = {
+		on = true,
+		knownMask = false,
+		state = "watch",
+		live = {},
+		manual = false,
+		frozen = nil,
+		coveredAt = 0,
+		confirmed = false,
+		revealAt = 0,
+		pending = {},
+		report = nil,
+		nSaved = 0,
+	}
 	local detPage = mk("Frame", {
 		Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
 		BackgroundTransparency = 1, Visible = false, ZIndex = 21,
 	}, panel)
 	pages.det = detPage
 
-	local function detText(clase, texto, y, h, color)
-		local isButton = clase == "TextButton"
-		local obj = mk(clase, {
+	local function label(txt, y, h)
+		return mk("TextLabel", {
 			Size = UDim2.new(1, 0, 0, h), Position = UDim2.fromOffset(0, y),
-			Text = texto, TextColor3 = C_TEXT, Font = Enum.Font.GothamBold,
-			TextScaled = true, TextWrapped = true, BorderSizePixel = 0,
-			BackgroundColor3 = color or C_ROW,
-			BackgroundTransparency = isButton and 0 or 1, ZIndex = 22,
+			BackgroundTransparency = 1, Text = txt, TextColor3 = C_TEXT,
+			TextSize = 11, TextWrapped = true, Font = Enum.Font.GothamBold,
+			ZIndex = 22,
 		}, detPage)
-		mk("UITextSizeConstraint", {MinTextSize = 8, MaxTextSize = 13}, obj)
-		if isButton then mk("UICorner", {CornerRadius = UDim.new(0, 6)}, obj) end
-		return obj
 	end
 
-	local dtToggle = detText("TextButton", "DETECTIVE: ON", 0, 30,
-		Color3.fromRGB(25, 115, 65))
-	local dtStatus = detText("TextLabel", "Esperando fase...", 33, 37)
-	dtStatus.TextColor3 = Color3.fromRGB(200, 195, 195)
-	local dtResults = detText("TextLabel", "Sin observaciones", 72, 64)
-	dtResults.TextColor3 = Color3.fromRGB(255, 215, 100)
-	dtResults.TextXAlignment = Enum.TextXAlignment.Left
-	dtResults.TextYAlignment = Enum.TextYAlignment.Top
-	-- Anclado al pie para que no se corte en móviles.
-	local dtLearn = detText("TextButton", "RECONOCER FASE DE LUZ", 0, 28, COLOR_OFF)
-	dtLearn.Position = UDim2.new(0, 0, 1, -28)
-	dtLearn.Visible = false
-	dtResults.Size = UDim2.new(1, 0, 1, -102)
-
-	local function resetRound()
-		D.before = {}
-		D.results = {}
-		D.lastLight = 0
-		D.darkSeen = false
-		D.afterStart = 0
-		D.victim = nil
+	local function button(txt, color, position, size)
+		local b = mk("TextButton", {
+			Position = position, Size = size, BorderSizePixel = 0,
+			BackgroundColor3 = color, TextColor3 = C_TEXT, Text = txt,
+			TextSize = 11, Font = Enum.Font.GothamBold, ZIndex = 23,
+		}, detPage)
+		mk("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
+		return b
 	end
 
-	local function normalize(s)
-		s = tostring(s or ""):lower():gsub("<[^>]+>", "")
-		for _, pair in ipairs({
-			{"á","a"}, {"é","e"}, {"í","i"}, {"ó","o"}, {"ú","u"},
-			{"Á","a"}, {"É","e"}, {"Í","i"}, {"Ó","o"}, {"Ú","u"},
-			{"¡",""}, {"¿",""},
-		}) do
-			s = s:gsub(pair[1], pair[2])
-		end
-		s = s:gsub("%s+", " "):match("^%s*(.-)%s*$")
-		return (s:gsub("[.!?]+$", ""))
-	end
+	local ON = Color3.fromRGB(26, 115, 65)
+	local toggle = button("DETECTIVE: ON", ON, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 28))
+	local status = label("Esperando cubierta visual...", 29, 30)
+	status.TextColor3 = Color3.fromRGB(210, 200, 195)
+	local reportInfo = label("Sin comparacion", 59, 18)
+	reportInfo.TextXAlignment = Enum.TextXAlignment.Left
+	local scroll = mk("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, 79), Size = UDim2.new(1, 0, 1, -111),
+		BackgroundColor3 = C_ROW, BorderSizePixel = 0,
+		ScrollBarThickness = 4, CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 22,
+	}, detPage)
+	mk("UICorner", {CornerRadius = UDim.new(0, 6)}, scroll)
+	mk("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, scroll)
+	mk("UIPadding", {PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 6)}, scroll)
+	local saveBtn = button("GUARDAR", COLOR_OFF, UDim2.new(0, 0, 1, -28), UDim2.new(0.5, -2, 0, 28))
+	local compareBtn = button("COMPARAR", COLOR_OFF, UDim2.new(0.5, 2, 1, -28), UDim2.new(0.5, -2, 0, 28))
 
-	local PHASES = {
-		["roles"] = "ROLES",
-		["exploration"] = "LIGHT", ["exploracion"] = "LIGHT",
-		["explore"] = "LIGHT", ["explorar"] = "LIGHT",
-		["free roam"] = "LIGHT", ["freeroam"] = "LIGHT",
-		["free time"] = "LIGHT", ["tiempo libre"] = "LIGHT",
-		["hiding"] = "LIGHT", ["hide"] = "LIGHT", ["esconderse"] = "LIGHT",
-		["hide time"] = "LIGHT", ["tiempo para esconderse"] = "LIGHT",
-		["preparation"] = "LIGHT", ["preparacion"] = "LIGHT",
-		["lights on"] = "LIGHT", ["luces encendidas"] = "LIGHT",
-		["blackout"] = "DARK", ["lights out"] = "DARK",
-		["apagon"] = "DARK", ["oscuridad"] = "DARK",
-		["murder phase"] = "DARK", ["asesinato"] = "DARK",
-		["las luces se apagan"] = "DARK", ["the lights go out"] = "DARK",
-		["el asesino esta suelto"] = "DARK",
-		["the murderer is on the loose"] = "DARK",
-		["the killer is on the loose"] = "DARK",
-		["alguien ha sido asesinado"] = "DARK",
-		["someone has been murdered"] = "DARK",
-		["someone has been killed"] = "DARK",
-		["aftermath"] = "AFTER", ["consecuencias"] = "AFTER",
-		["las luces regresan"] = "AFTER", ["the lights return"] = "AFTER",
-		["the lights come back on"] = "AFTER",
-		["confrontation"] = "VOTE", ["enfrentamiento"] = "VOTE",
-		["voting"] = "VOTE", ["votacion"] = "VOTE",
-		["game over"] = "END", ["game ended"] = "END",
-		["partida terminada"] = "END",
-	}
-	local PRIORITY = {DARK = 6, ROLES = 5, END = 5, AFTER = 4, VOTE = 3, LIGHT = 2}
-	local PUBLIC_LABELS_TO_SKIP = {
-		["murderer"] = true, ["asesino"] = true, ["inocente"] = true,
-		["innocent"] = true, ["murderers remaining"] = true,
-		["asesinos restantes"] = true, ["bienvenido a la sociedad"] = true,
-		["welcome to the society"] = true,
-	}
-
-	local function uiVisible(o, viewport)
-		if o.TextTransparency >= 0.95 or o.AbsoluteSize.X <= 0 or o.AbsoluteSize.Y <= 0 then
-			return false
-		end
-		local pos, size = o.AbsolutePosition, o.AbsoluteSize
-		if pos.X + size.X <= 0 or pos.Y + size.Y <= 0
-			or pos.X >= viewport.X or pos.Y >= viewport.Y then
-			return false
-		end
+	-- La cubierta se reconoce por sus propiedades visuales, nunca por
+	-- palabras, nombres de jugadores, victimas ni roles.
+	-- Solo fondos oscuros de GUI que cubran casi toda la pantalla.
+	local function effectiveOpacity(o)
+		local alpha = 1 - o.BackgroundTransparency
 		local a = o
 		while a and a ~= pg do
-			if a:IsA("GuiObject") and not a.Visible then return false end
-			if a:IsA("ScreenGui") and not a.Enabled then return false end
-			if a:IsA("CanvasGroup") and a.GroupTransparency >= 0.95 then return false end
+			if a:IsA("GuiObject") and not a.Visible then return 0 end
+			if a:IsA("ScreenGui") and not a.Enabled then return 0 end
+			if a:IsA("CanvasGroup") then alpha = alpha * (1 - a.GroupTransparency) end
 			a = a.Parent
 		end
-		return true
+		return a == pg and alpha or 0
 	end
 
-	local function resolvePlayer(name)
-		local found
-		for p in pairs(datos) do
-			if normalize(p.Name) == name or normalize(p.DisplayName) == name then
-				if found and found ~= p then return nil end
-				found = p
-			end
-		end
-		return found
-	end
-
-	local function readPublic()
+	local function scanMask()
 		local cam = workspace.CurrentCamera
-		if not cam then return nil, nil, nil, nil end
-		local viewport = cam.ViewportSize
-		local phase, round, candidate, anchor
-		local candidateScore = math.huge
-		local rightLabels = {}
-		local function consider(text, cx, cy, boxPos)
-			if text == "" then return end
-			local n = text:match("ronda%s+(%d+)") or text:match("round%s+(%d+)")
-			if n and cy < viewport.Y * 0.32 and cx > viewport.X * 0.25
-				and cx < viewport.X * 0.75 then round = tonumber(n) end
-
-			-- Los avisos públicos de oscuridad pueden estar en el centro inferior.
-			local central = cx > viewport.X * 0.25 and cx < viewport.X * 0.75
-			local header = central and cy < viewport.Y * 0.30
-			local f = PHASES[text]
-			if not f and D.learned[text] then f = "LIGHT" end
-			if f and (header or (f == "DARK" and central)) then
-				if not phase or PRIORITY[f] > PRIORITY[phase] then phase = f end
-			end
-
-			-- Identifica una fase pública desconocida cerca del encabezado.
-			-- Nunca supone que un texto desconocido significa que hay luz.
-			if header and cy < viewport.Y * 0.18
-				and not PUBLIC_LABELS_TO_SKIP[text] and not n and not f
-				and not text:match("^%d+:%d+$") and not text:match("^%d+$")
-				and #text >= 3 and #text <= 42 then
-				local score = math.abs(cx / viewport.X - 0.48) * 4
-					+ math.abs(cy / viewport.Y - 0.09)
-				if score < candidateScore then candidateScore, candidate = score, text end
-			end
-
-			if cx > viewport.X * 0.62 and cy < viewport.Y * 0.46 then
-				table.insert(rightLabels, {text = text, pos = boxPos})
-				if text == "murderer" or text == "asesino" then anchor = boxPos end
-			end
-		end
-
+		if not cam then return false, true, false end
+		local vp = cam.ViewportSize
+		if vp.X <= 1 or vp.Y <= 1 then return false, true, false end
+		local candidate, opacity = false, 0
 		for _, root in ipairs(pg:GetChildren()) do
-			if root ~= gui and root:IsA("ScreenGui")
-				and not root.Name:match("^DetectiveV") then
+			if root:IsA("ScreenGui") and root ~= gui and not root.Name:match("^DetectiveV") then
 				for _, o in ipairs(root:GetDescendants()) do
-					if (o:IsA("TextLabel") or o:IsA("TextButton"))
-						and uiVisible(o, viewport) then
-						local pos = o.AbsolutePosition
-						local center = pos + o.AbsoluteSize / 2
-						-- Admite textos con fase y ronda en una misma etiqueta.
-						for line in o.Text:gmatch("[^\r\n]+") do
-							consider(normalize(line), center.X, center.Y, center)
+					if o:IsA("GuiObject") then
+						local c = o.BackgroundColor3
+						if math.max(c.R, c.G, c.B) <= 0.12 then
+							local p, s = o.AbsolutePosition, o.AbsoluteSize
+							local w = math.max(0, math.min(vp.X, p.X + s.X) - math.max(0, p.X))
+							local h = math.max(0, math.min(vp.Y, p.Y + s.Y) - math.max(0, p.Y))
+							if w >= vp.X * 0.90 and h >= vp.Y * 0.86 then
+								candidate = true
+								opacity = math.max(opacity, effectiveOpacity(o))
+							end
 						end
 					end
 				end
 			end
 		end
-
-		local victim
-		if phase == "AFTER" and anchor then
-			local best = math.huge
-			for _, e in ipairs(rightLabels) do
-				if e.pos.X > anchor.X and math.abs(e.pos.Y - anchor.Y) < viewport.Y * 0.10 then
-					local p = resolvePlayer(e.text)
-					if p then
-						local dist = (e.pos - anchor).Magnitude
-						if dist < best then best, victim = dist, p end
-					end
-				end
-			end
-		end
-		return phase, round, candidate, victim
+		-- Congela apenas empieza a oscurecerse; no lee posiciones
+		-- mientras la cubierta esta presente, incluso si es parcial.
+		return candidate, opacity >= 0.05, opacity >= 0.80
 	end
 
-	-- Reutiliza la tabla de personajes de ESP, pero exige que la parte
-	-- esté en la cámara y que la escena no esté ocluida.
-	-- No consulta personajes en DARK ni en fases sin reconocer.
-	local function visiblePoint(p, allowDead, requiredPart)
+	-- Se reutilizan los jugadores y personajes del ESP, no las distancias
+	-- a tu personaje. Se comprueba visibilidad real en la escena.
+	local function observe(p)
 		local d = datos[p]
 		local char = d and d.char
 		local cam = workspace.CurrentCamera
 		if not char or char ~= p.Character or not cam then return nil end
 		local hum = char:FindFirstChildOfClass("Humanoid")
-		if not hum or (allowDead and hum.Health > 0) or (not allowDead and hum.Health <= 0) then
-			return nil
-		end
-		local ray = RaycastParams.new()
-		ray.FilterType = Enum.RaycastFilterType.Exclude
-		ray.FilterDescendantsInstances = lp.Character and {lp.Character} or {}
-		local names = requiredPart and {requiredPart} or {"Head", "UpperTorso", "Torso"}
-		for _, name in ipairs(names) do
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not hum or hum.Health <= 0 or not root then return nil end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = lp.Character and {lp.Character} or {}
+		for _, name in ipairs({"Head", "UpperTorso", "Torso"}) do
 			local part = char:FindFirstChild(name)
-			if part and part:IsA("BasePart") and part.Transparency < 0.95 then
-				local v, onScreen = cam:WorldToViewportPoint(part.Position)
-				if onScreen and v.Z > 0 then
+			if part and part:IsA("BasePart")
+				and (1 - part.Transparency) * (1 - part.LocalTransparencyModifier) > 0.1 then
+				local point, onScreen = cam:WorldToViewportPoint(part.Position)
+				if onScreen and point.Z > 0 then
 					local origin = cam.CFrame.Position
-					local hit = workspace:Raycast(origin, part.Position - origin, ray)
+					local hit = workspace:Raycast(origin, part.Position - origin, params)
 					if not hit or hit.Instance:IsDescendantOf(char) then
-						return part.Position, char, name
+						return {pos = root.Position, char = char, name = p.DisplayName,
+							username = p.Name, t = os.clock()}
 					end
 				end
 			end
@@ -1065,164 +968,217 @@ do
 		return nil
 	end
 
+	local function observeAll()
+		local visible = {}
+		for p in pairs(datos) do
+			local rec = observe(p)
+			if rec then visible[p.UserId] = rec end
+		end
+		return visible
+	end
+
 	local function count(t)
 		local n = 0
-		for _ in pairs(t) do n += 1 end
+		for _ in pairs(t or {}) do n = n + 1 end
 		return n
 	end
 
-	local function captureLight(now)
-		D.lastLight = now
-		for p in pairs(datos) do
-			local pos, char, part = visiblePoint(p, false)
-			if pos then
-				D.before[p.UserId] = {pos = pos, char = char, part = part, t = now}
+	local function mergeVisible(now)
+		for uid, rec in pairs(observeAll()) do D.live[uid] = rec end
+		for uid, rec in pairs(D.live) do
+			if now - rec.t > MAX_OBSERVATION_AGE then D.live[uid] = nil end
+		end
+	end
+
+	local function copyRecent(t, now, maxAge)
+		local result = {}
+		for uid, rec in pairs(t or {}) do
+			if not maxAge or now - rec.t <= maxAge then result[uid] = rec end
+		end
+		return result
+	end
+
+	-- Compara la misma identidad y el mismo personaje, no la distancia
+	-- relativa a tu avatar. No interpreta un movimiento como culpabilidad.
+	local function compare(before, after, result)
+		for uid, rec in pairs(after) do
+			local old = before and before[uid]
+			if old and old.char == rec.char and not result[uid] then
+				result[uid] = {
+					name = rec.name, username = rec.username,
+					delta = (rec.pos - old.pos).Magnitude,
+				}
 			end
 		end
 	end
 
-	local function compareAfter(now, victim)
-		if not D.darkSeen or D.lastLight == 0 or now - D.afterStart > D_AFTER_WINDOW then return end
-		local body = victim and visiblePoint(victim, true)
-		for p in pairs(datos) do
-			local prev = D.before[p.UserId]
-			if p ~= victim and prev and not D.results[p.UserId]
-				and D.lastLight - prev.t <= D_MAX_AGE then
-				local pos, char = visiblePoint(p, false, prev.part)
-				if pos and char == prev.char then
-					D.results[p.UserId] = {
-						name = p.DisplayName, delta = (pos - prev.pos).Magnitude,
-						near = body and (pos - body).Magnitude or nil,
-					}
-				end
-			end
-		end
-	end
-
-	local function renderResults()
-		local list = {}
-		for _, d in pairs(D.results) do table.insert(list, d) end
-		table.sort(list, function(a, b) return a.delta > b.delta end)
-		if #list == 0 then
-			dtResults.Text = "Sin datos comparables. Hace falta ver al mismo jugador antes y despues."
-			return
+	local function renderReport()
+		for _, o in ipairs(scroll:GetChildren()) do
+			if o:IsA("TextLabel") then o:Destroy() end
 		end
 		local rows = {}
-		for i = 1, math.min(3, #list) do
-			local d = list[i]
-			local tag = d.delta >= D_MIN_MOVE and "Mov." or "Est."
-			local name = d.name
-			local suffix = ""
-			if d.near and d.near <= 30 then suffix = " | V:" .. math.floor(d.near) end
-			table.insert(rows, string.format("%s %s: %.1f studs%s", tag, name, d.delta, suffix))
+		for _, rec in pairs(D.report or {}) do table.insert(rows, rec) end
+		table.sort(rows, function(a, b)
+			if a.delta == b.delta then return a.username < b.username end
+			return a.delta > b.delta
+		end)
+		reportInfo.Text = D.report and ("Ultima comparacion: " .. #rows) or "Sin comparacion"
+		if #rows == 0 then
+			mk("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1,
+				Text = D.report and "Sin jugadores visibles en ambas capturas." or "Esperando dos capturas...",
+				TextSize = 11, TextWrapped = true, Font = Enum.Font.Gotham,
+				TextColor3 = Color3.fromRGB(195, 185, 185), ZIndex = 23,
+			}, scroll)
+			return
 		end
-		dtResults.Text = table.concat(rows, "\n")
+		for i, rec in ipairs(rows) do
+			local moved = rec.delta >= MOVE_THRESHOLD
+			local color = moved and Color3.fromRGB(255, 214, 111) or Color3.fromRGB(180, 215, 185)
+			mk("TextLabel", {
+				LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24),
+				BackgroundTransparency = 1, TextColor3 = color,
+				Text = string.format("%s %s  %.1f", moved and "MOV." or "EST.", rec.name, rec.delta),
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+				TextSize = 12, Font = Enum.Font.GothamBold, ZIndex = 23,
+			}, scroll)
+		end
 	end
 
-	dtToggle.Activated:Connect(function()
-		D.on = not D.on
-		resetRound()
-		D.phase, D.round, D.candidate = nil, nil, nil
-		dtToggle.Text = D.on and "DETECTIVE: ON" or "DETECTIVE: OFF"
-		dtToggle.BackgroundColor3 = D.on and Color3.fromRGB(25, 115, 65) or COLOR_OFF
-		dtStatus.Text = D.on and "Esperando fase..." or "Desactivado"
-		dtResults.Text = "Sin observaciones"
-		dtLearn.Visible = false
-	end)
+	local function completeComparison()
+		D.report = D.pending
+		D.nSaved = count(D.frozen)
+		D.pending = {}
+		D.frozen = nil
+		D.manual = false
+		D.state = "watch"
+		D.live = {}
+		renderReport()
+	end
 
-	dtLearn.Activated:Connect(function()
-		-- Confirmación puntual del usuario: sólo aprende el texto del encabezado
-		-- cuando se está observando una fase con luces encendidas.
-		local f, _, candidate = readPublic()
-		local canLearn = not D.darkSeen or D.phase == "AFTER" or D.phase == "VOTE" or D.phase == "END"
-		if D.on and not f and canLearn and candidate and candidate == D.candidate then
-			D.learned[candidate] = true
-			resetRound()
-			D.phase = nil
-			dtStatus.Text = "Fase de luz aprendida: " .. candidate
-			dtLearn.Visible = false
+	local function updateStatus(txt)
+		-- No muestra mensajes del juego, solo estado del registro.
+		status.Text = txt
+		if D.report then
+			reportInfo.Text = "Comparados: " .. count(D.report) .. "/" .. D.nSaved .. " | studs"
 		end
+	end
+
+	local function resetDetector()
+		D.state = "watch"
+		D.live = {}
+		D.frozen = nil
+		D.manual = false
+		D.confirmed = false
+		D.pending = {}
+		D.report = nil
+		D.nSaved = 0
+		renderReport()
+	end
+
+	toggle.Activated:Connect(function()
+		D.on = not D.on
+		resetDetector()
+		toggle.Text = D.on and "DETECTIVE: ON" or "DETECTIVE: OFF"
+		toggle.BackgroundColor3 = D.on and ON or COLOR_OFF
+		updateStatus(D.on and "Esperando observaciones..." or "Desactivado")
 	end)
 
-	local function updateDetector()
-		local phase, round, candidate, victim = readPublic()
-		local now = os.clock()
-		D.candidate = candidate
-		local canLearn = not D.darkSeen or D.phase == "AFTER" or D.phase == "VOTE" or D.phase == "END"
-		dtLearn.Visible = D.on and phase == nil and candidate ~= nil and canLearn
+	saveBtn.Activated:Connect(function()
+		if not D.on then return end
+		local _, covered = scanMask()
+		if covered then updateStatus("Espera a poder ver la escena."); return end
+		-- Respaldo manual: solo pulsar con la escena visible.
+		D.frozen = observeAll()
+		D.manual = true
+		D.state = "watch"
+		D.live = {}
+		D.pending = {}
+		updateStatus("Guardados: " .. count(D.frozen))
+	end)
+	compareBtn.Activated:Connect(function()
+		if not D.on then return end
+		local _, covered = scanMask()
+		if covered then updateStatus("Espera a poder ver la escena."); return end
+		if not D.manual or not D.frozen then updateStatus("Primero pulsa GUARDAR."); return end
+		D.pending = {}
+		compare(D.frozen, observeAll(), D.pending)
+		completeComparison()
+		updateStatus("Comparacion guardada")
+	end)
 
-		if not phase then
-			dtStatus.Text = "Fase: " .. (candidate or "no reconocida")
-			if next(D.results) then
-				renderResults()
-			elseif candidate and canLearn then
-				dtResults.Text = "Si las luces estan encendidas, reconoce esa fase una sola vez."
+	local function update()
+		local candidate, covered, dark = scanMask()
+		local now = os.clock()
+		if dark then D.knownMask = true end
+
+		if covered then
+			if D.state ~= "covered" then
+				-- Si habia una comparacion en curso, no se arrastra.
+				if D.state == "reveal" then completeComparison() end
+				if not D.manual then
+					D.frozen = copyRecent(D.live, now, MAX_OBSERVATION_AGE)
+				end
+				D.live = {}
+				D.pending = {}
+				D.confirmed = false
+				D.coveredAt = now
+				D.state = "covered"
+			end
+			D.confirmed = D.confirmed or dark
+			updateStatus("Guardados: " .. count(D.frozen))
+			return -- Sin consultas de posiciones con pantalla cubierta.
+		end
+
+		if D.state == "covered" then
+			if D.confirmed then
+				D.state = "reveal"
+				D.revealAt = now
+				D.pending = {}
 			else
-				dtResults.Text = "Sin lectura de posiciones en esta fase."
+				D.state = "watch"
+				if not D.manual then D.frozen = nil end
+				D.live = {}
+			end
+		end
+
+		if D.state == "reveal" then
+			compare(D.frozen, observeAll(), D.pending)
+			updateStatus("Comparando: " .. count(D.pending) .. "/" .. count(D.frozen))
+			if now - D.revealAt >= REVEAL_WINDOW then
+				completeComparison()
+				updateStatus("Comparacion guardada")
 			end
 			return
 		end
 
-		local newRound = round ~= nil and D.round ~= nil and round ~= D.round
-		if round then D.round = round end
-
-		if phase == "ROLES" then
-			if D.phase ~= "ROLES" then resetRound(); D.round = round end
-			dtStatus.Text = "ROLES | Nueva partida"
-			dtResults.Text = "Esperando fase de luz..."
-		elseif phase == "LIGHT" then
-			if D.phase == "VOTE" or D.phase == "END" or D.phase == "AFTER" or newRound then
-				resetRound()
-			end
-			-- No vuelve a muestrear al aparecer un texto transitorio
-			-- de luz antes de que las consecuencias estén confirmadas.
-			if not D.darkSeen then
-				captureLight(now)
-			end
-			dtStatus.Text = "LUZ | Observados: " .. count(D.before)
-			dtResults.Text = "Guardando solo posiciones observables."
-		elseif phase == "DARK" then
-			if not D.darkSeen then
-				if D.lastLight == 0 or now - D.lastLight > 3 then D.before = {}; D.lastLight = 0 end
-				D.darkSeen = true
-			end
-			dtStatus.Text = "APAGON | Guardados: " .. count(D.before)
-			dtResults.Text = "Sin seguimiento durante la oscuridad."
-		elseif phase == "AFTER" then
-			if D.phase ~= "AFTER" then
-				D.afterStart = now
-				D.results = {}
-			end
-			D.victim = victim or D.victim
-			compareAfter(now, D.victim)
-			dtStatus.Text = "CONSECUENCIAS | Comparados: " .. count(D.results)
-			if D.victim then dtStatus.Text ..= "\nVictima: " .. D.victim.DisplayName end
-			renderResults()
-		elseif phase == "VOTE" then
-			dtStatus.Text = "VOTACION | Comparados: " .. count(D.results)
-			renderResults()
-		elseif phase == "END" then
-			if D.phase ~= "END" then resetRound() end
-			dtStatus.Text = "PARTIDA TERMINADA"
-			dtResults.Text = "Esperando nueva partida."
+		if D.manual then
+			updateStatus("Guardados: " .. count(D.frozen))
+		elseif candidate or D.knownMask then
+			mergeVisible(now)
+			updateStatus("Guardados: " .. count(D.live))
+		else
+			-- Si el fondo oscuro no se puede reconocer, no se supone
+			-- que el mundo sea visible. Se ofrece el respaldo manual.
+			D.live = {}
+			updateStatus("Auto: esperando cubierta visual")
 		end
-		D.phase = phase
 	end
 
+	renderReport()
 	task.spawn(function()
 		while corriendo and detPage.Parent do
 			if D.on then
-				local ok, err = pcall(updateDetector)
+				local ok, err = pcall(update)
 				if not ok then
-					dtStatus.Text = "Error del detector"
-					dtResults.Text = tostring(err)
-					warn("[DET] " .. tostring(err))
 					D.on = false
-					dtToggle.Text = "DETECTIVE: OFF"
-					dtToggle.BackgroundColor3 = COLOR_OFF
+					toggle.Text = "DETECTIVE: OFF"
+					toggle.BackgroundColor3 = COLOR_OFF
+					updateStatus("Error de lectura; abre consola")
+					warn("[DET V8] " .. tostring(err))
 				end
 			end
-			task.wait(0.3)
+			task.wait(SAMPLE)
 		end
 	end)
 end
@@ -1240,4 +1196,4 @@ task.spawn(function()
 	end
 end)
 
-print("[ESP+TP+JUG+DET] v7 cargado | toca ESP para abrir")
+print("[ESP+TP+JUG+DET] v8 cargado | toca ESP para abrir")
