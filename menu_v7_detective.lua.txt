@@ -1,4 +1,4 @@
--- ESP + ROLES + NOMBRES + TP + JUGADOR + DETECTIVE (v8)
+-- ESP + ROLES + NOMBRES + TP + JUGADOR + DETECTIVE (v9)
 local Players    = game:GetService("Players")
 local UIS        = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -826,7 +826,7 @@ if not okJug then
 end
 
 ------------------------------------------------------------
--- DET V8: compara observaciones con luz, sin leer frases.
+-- DET V9: compara observaciones con luz, sin leer frases.
 -- Solo para entornos de prueba autorizados.
 ------------------------------------------------------------
 do
@@ -849,6 +849,8 @@ do
 		pending = {},
 		report = nil,
 		nSaved = 0,
+		stats = {total = 0, visible = 0, rig = 0, outside = 0, blocked = 0},
+		manualNotice = nil,
 	}
 	local detPage = mk("Frame", {
 		Size = UDim2.new(1, -12, 1, -44), Position = UDim2.fromOffset(6, 38),
@@ -937,43 +939,79 @@ do
 		return candidate, opacity >= 0.05, opacity >= 0.80
 	end
 
-	-- Se reutilizan los jugadores y personajes del ESP, no las distancias
-	-- a tu personaje. Se comprueba visibilidad real en la escena.
-	local function observe(p)
-		local d = datos[p]
-		local char = d and d.char
-		local cam = workspace.CurrentCamera
-		if not char or char ~= p.Character or not cam then return nil end
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		local root = char:FindFirstChild("HumanoidRootPart")
-		if not hum or hum.Health <= 0 or not root then return nil end
+	-- Observación en la escena real: un obstáculo opaco sigue bloqueando
+	-- la lectura. Piezas transparentes de colisión no son paredes visuales.
+	local function visibleRay(cam, part, char)
 		local params = RaycastParams.new()
 		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = lp.Character and {lp.Character} or {}
-		for _, name in ipairs({"Head", "UpperTorso", "Torso"}) do
+		local excluded = {}
+		if lp.Character then table.insert(excluded, lp.Character) end
+		local origin = cam.CFrame.Position
+		for _ = 1, 8 do
+			params.FilterDescendantsInstances = excluded
+			local hit = workspace:Raycast(origin, part.Position - origin, params)
+			if not hit or hit.Instance:IsDescendantOf(char) then return true end
+			local o = hit.Instance
+			if not o:IsA("BasePart") then return false end
+			local opacity = (1 - o.Transparency) * (1 - o.LocalTransparencyModifier)
+			if opacity > 0.02 then return false end
+			table.insert(excluded, o)
+		end
+		return false
+	end
+
+	-- Comparte las referencias a jugadores del menú. Usa una parte
+	-- realmente observable, sin suponer que un contorno ESP es visible.
+	local function observe(p)
+		local d = datos[p]
+		local char = p.Character or (d and d.char)
+		local cam = workspace.CurrentCamera
+		if not char or not cam then return nil, "rig" end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not root or not hum or hum.Health <= 0 then return nil, "rig" end
+		local candidates, used = {}, {}
+		for _, name in ipairs({"Head", "UpperTorso", "Torso", "LowerTorso",
+			"LeftUpperArm", "RightUpperArm", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}) do
 			local part = char:FindFirstChild(name)
-			if part and part:IsA("BasePart")
-				and (1 - part.Transparency) * (1 - part.LocalTransparencyModifier) > 0.1 then
+			if part and part:IsA("BasePart") then
+				table.insert(candidates, part)
+				used[part] = true
+			end
+		end
+		-- Admite avatares personalizados y accesorios visibles.
+		for _, part in ipairs(char:GetDescendants()) do
+			if part ~= root and not used[part] and part:IsA("BasePart") then
+				table.insert(candidates, part)
+				used[part] = true
+			end
+		end
+		local onCamera = false
+		for _, part in ipairs(candidates) do
+			if (1 - part.Transparency) * (1 - part.LocalTransparencyModifier) > 0.1 then
 				local point, onScreen = cam:WorldToViewportPoint(part.Position)
 				if onScreen and point.Z > 0 then
-					local origin = cam.CFrame.Position
-					local hit = workspace:Raycast(origin, part.Position - origin, params)
-					if not hit or hit.Instance:IsDescendantOf(char) then
+					onCamera = true
+					if visibleRay(cam, part, char) then
 						return {pos = root.Position, char = char, name = p.DisplayName,
-							username = p.Name, t = os.clock()}
+							username = p.Name, t = os.clock()}, "visible"
 					end
 				end
 			end
 		end
-		return nil
+		return nil, onCamera and "blocked" or "outside"
 	end
 
 	local function observeAll()
 		local visible = {}
+		local stats = {total = 0, visible = 0, rig = 0, outside = 0, blocked = 0}
 		for p in pairs(datos) do
-			local rec = observe(p)
+			stats.total = stats.total + 1
+			local rec, reason = observe(p)
+			stats[reason] = stats[reason] + 1
 			if rec then visible[p.UserId] = rec end
 		end
+		D.stats = stats
 		return visible
 	end
 
@@ -1058,7 +1096,11 @@ do
 
 	local function updateStatus(txt)
 		-- No muestra mensajes del juego, solo estado del registro.
-		status.Text = txt
+		local extra = ""
+		if D.stats.total > 0 then
+			extra = string.format("\nAvatares: %d | Visibles: %d", D.stats.total, D.stats.visible)
+		end
+		status.Text = txt .. extra
 		if D.report then
 			reportInfo.Text = "Comparados: " .. count(D.report) .. "/" .. D.nSaved .. " | studs"
 		end
@@ -1073,6 +1115,8 @@ do
 		D.pending = {}
 		D.report = nil
 		D.nSaved = 0
+		D.manualNotice = nil
+		D.stats = {total = 0, visible = 0, rig = 0, outside = 0, blocked = 0}
 		renderReport()
 	end
 
@@ -1087,14 +1131,23 @@ do
 	saveBtn.Activated:Connect(function()
 		if not D.on then return end
 		local _, covered = scanMask()
-		if covered then updateStatus("Espera a poder ver la escena."); return end
+		if covered then
+			D.manualNotice = "Cubierta activa: no se guardó"
+			updateStatus(D.manualNotice)
+			return
+		end
 		-- Respaldo manual: solo pulsar con la escena visible.
 		D.frozen = observeAll()
+		D.manualNotice = nil
 		D.manual = true
 		D.state = "watch"
 		D.live = {}
 		D.pending = {}
 		updateStatus("Guardados: " .. count(D.frozen))
+		if count(D.frozen) == 0 then
+			reportInfo.Text = string.format("Fuera:%d | Bloq:%d | Sin rig:%d",
+				D.stats.outside, D.stats.blocked, D.stats.rig)
+		end
 	end)
 	compareBtn.Activated:Connect(function()
 		if not D.on then return end
@@ -1125,8 +1178,11 @@ do
 				D.coveredAt = now
 				D.state = "covered"
 			end
-			D.confirmed = D.confirmed or dark
-			updateStatus("Guardados: " .. count(D.frozen))
+			-- Una cubierta sostenida también permite reconocer un fundido
+			-- formado por más de una capa visual.
+			D.confirmed = D.confirmed or dark or now - D.coveredAt >= 0.9
+			if D.confirmed then D.knownMask = true end
+			updateStatus(D.manualNotice or ("Guardados: " .. count(D.frozen)))
 			return -- Sin consultas de posiciones con pantalla cubierta.
 		end
 
@@ -1154,6 +1210,10 @@ do
 
 		if D.manual then
 			updateStatus("Guardados: " .. count(D.frozen))
+			if count(D.frozen) == 0 and not D.report then
+				reportInfo.Text = string.format("Fuera:%d | Bloq:%d | Sin rig:%d",
+					D.stats.outside, D.stats.blocked, D.stats.rig)
+			end
 		elseif candidate or D.knownMask then
 			mergeVisible(now)
 			updateStatus("Guardados: " .. count(D.live))
@@ -1161,7 +1221,7 @@ do
 			-- Si el fondo oscuro no se puede reconocer, no se supone
 			-- que el mundo sea visible. Se ofrece el respaldo manual.
 			D.live = {}
-			updateStatus("Auto: esperando cubierta visual")
+			updateStatus(D.manualNotice or "Auto: esperando cubierta visual")
 		end
 	end
 
@@ -1175,7 +1235,7 @@ do
 					toggle.Text = "DETECTIVE: OFF"
 					toggle.BackgroundColor3 = COLOR_OFF
 					updateStatus("Error de lectura; abre consola")
-					warn("[DET V8] " .. tostring(err))
+					warn("[DET V9] " .. tostring(err))
 				end
 			end
 			task.wait(SAMPLE)
@@ -1196,4 +1256,4 @@ task.spawn(function()
 	end
 end)
 
-print("[ESP+TP+JUG+DET] v8 cargado | toca ESP para abrir")
+print("[ESP+TP+JUG+DET] v9 cargado | toca ESP para abrir")
