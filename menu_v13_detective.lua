@@ -1,30 +1,19 @@
 --[[
-	Detective V12 — versión CLIENTE para ejecutores (Delta, Fluxus, etc.)
+	Detective V15 — versión CLIENTE, pensada para MÓVIL (funciona igual en PC)
 	Mide el recorrido de cada jugador durante la ronda de oscuridad.
 
-	Novedades V12:
-	  · Auto-reparable: los jugadores sin personaje se reintentan cada tick y se
-	    empiezan a medir solos en cuanto aparecen (lobby / modo espectador).
-	  · La lista muestra también a los que aún no tienen personaje, al final.
-	  · Diagnóstico en la barra de estado: "X con personaje / Y total".
-
-	Novedades V11:
-	  · Cada jugador se muestra como "DisplayName / UserName".
-	  · Detector en vivo: marca en rojo al que más se mueve (resaltado 3D + fila roja).
-	  · Clic en cualquier fila para resaltar a ese jugador.
-
-	API:
-		getgenv().DetectiveV12:Begin()
-		getgenv().DetectiveV12:Detect(true)
-		local informe = getgenv().DetectiveV12:Finish()
-		getgenv().DetectiveV12:Print(informe)
+	· Cada jugador se muestra como "DisplayName / UserName".
+	· Detector: resalta en ROJO al que más se mueve (cuerpo + etiqueta).
+	· Panel escalado a tu pantalla, se puede arrastrar y plegar con "–".
+	· Clic/tap en una fila para resaltar a ese jugador a mano.
 ]]
 
 if getgenv then
 	pcall(function()
-		if getgenv().DetectiveV12 then getgenv().DetectiveV12:Destroy() end
-		if getgenv().DetectiveV11 then getgenv().DetectiveV11:Destroy() end
-		if getgenv().DetectiveV10 then getgenv().DetectiveV10:Destroy() end
+		for _, k in ipairs({"DetectiveV15","DetectiveV14","DetectiveV13",
+			"DetectiveV12","DetectiveV11","DetectiveV10"}) do
+			if getgenv()[k] then getgenv()[k]:Destroy() end
+		end
 	end)
 end
 
@@ -35,7 +24,8 @@ local LocalPlayer = Players.LocalPlayer
 
 local TELEPORT_THRESHOLD = 20
 local DETECTOR_MIN = 1.0
-local LIVE_RENDER_DELAY = 0.3
+local LIVE_DELAY = 0.3
+local BASE_W, BASE_H = 400, 452
 
 local STATE = {
 	interval = 0.1,
@@ -49,6 +39,7 @@ local STATE = {
 	highlighted = nil,
 	highlights = {},
 	lastLive = 0,
+	compact = false,
 }
 
 local function getRoot(char)
@@ -70,12 +61,11 @@ end
 local function sample(player)
 	if not player or player.Parent ~= Players then return nil, "salió de la partida" end
 	local char = player.Character
-	if not char or not char.Parent then return nil, "sin personaje" end
+	if not char or not char.Parent then return nil, "personaje no disponible" end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local root = getRoot(char)
-	if not root then return nil, "sin personaje" end
-	if hum and hum.HumanoidStateType == Enum.HumanoidStateType.Dead then return nil, "muerto" end
-	if hum and hum.Health <= 0 then return nil, "muerto" end
+	if not root then return nil, "personaje no disponible" end
+	if hum and hum.Health <= 0 then return nil, "personaje no disponible" end
 	return {char = char, position = root.Position}
 end
 
@@ -104,7 +94,6 @@ local function applyHighlight(player)
 	if not player or player.Parent ~= Players then return end
 	local char = player.Character
 	if not char or not char.Parent then return end
-
 	local data = STATE.highlights[player.UserId]
 	if data and data.character == char then return end
 	removeHighlightFor(player.UserId)
@@ -113,7 +102,6 @@ local function applyHighlight(player)
 	hl.FillColor = Color3.fromRGB(255, 40, 40)
 	hl.OutlineColor = Color3.fromRGB(255, 130, 130)
 	hl.FillTransparency = 0.4
-	hl.OutlineTransparency = 0
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Adornee = char
 	hl.Parent = char
@@ -122,17 +110,15 @@ local function applyHighlight(player)
 	local bb
 	if head then
 		bb = Instance.new("BillboardGui")
-		bb.Name = "DetectiveTag"
-		bb.Size = UDim2.fromOffset(220, 34)
+		bb.Size = UDim2.fromOffset(240, 38)
 		bb.StudsOffset = Vector3.new(0, 2.6, 0)
 		bb.AlwaysOnTop = true
 		bb.Parent = head
-
 		local lbl = Instance.new("TextLabel")
 		lbl.Size = UDim2.fromScale(1, 1)
 		lbl.BackgroundTransparency = 1
 		lbl.Font = Enum.Font.GothamBold
-		lbl.TextSize = 14
+		lbl.TextSize = 15
 		lbl.TextColor3 = Color3.fromRGB(255, 80, 80)
 		lbl.TextStrokeTransparency = 0.3
 		lbl.Text = "▶ " .. labelFor(player)
@@ -165,7 +151,6 @@ end
 local function tick()
 	for _, entry in pairs(STATE.entries) do
 		if entry.invalid then
-			-- reintento: si ya tiene personaje, se empieza a medir desde aquí
 			local current = sample(entry.player)
 			if current then
 				entry.invalid = nil
@@ -195,21 +180,15 @@ local function addEntry(player)
 	if not player or STATE.entries[player.UserId] then return end
 	local first, reason = sample(player)
 	STATE.entries[player.UserId] = {
-		player = player,
-		name = player.Name,
-		display = player.DisplayName,
+		player = player, name = player.Name, display = player.DisplayName,
 		label = labelFor(player),
 		character = first and first.char,
 		first = first and first.position,
 		last = first and first.position,
-		travel = 0,
-		teleports = 0,
-		samples = first and 1 or 0,
+		travel = 0, teleports = 0, samples = first and 1 or 0,
 		invalid = first and nil or reason,
 	}
 end
-
--- ===================== DETECTOR =====================
 
 local function detectorPass()
 	if not STATE.detector or not STATE.active then return end
@@ -233,7 +212,6 @@ local function detectorPass()
 end
 
 local refresh
-local renderLive
 
 local function begin()
 	if STATE.active then return end
@@ -257,7 +235,7 @@ local function begin()
 			detectorPass()
 		end
 	end)
-	renderLive()
+	print("[Detective V15] inicio")
 	refresh()
 end
 
@@ -281,24 +259,17 @@ local function finish()
 		STATE.connection = nil
 	end
 	tick()
-	local report = {
-		duration = os.clock() - STATE.startedAt,
-		compared = {},
-		incomplete = {},
-	}
+	local report = {duration = os.clock() - STATE.startedAt, compared = {}, incomplete = {}}
 	for uid, entry in pairs(STATE.entries) do
 		if entry.invalid then
 			table.insert(report.incomplete, {
-				userId = uid, name = entry.name, display = entry.display,
-				label = entry.label, reason = entry.invalid, samples = entry.samples,
+				userId = uid, label = entry.label, reason = entry.invalid, samples = entry.samples,
 			})
 		else
 			table.insert(report.compared, {
-				userId = uid, name = entry.name, display = entry.display,
-				label = entry.label,
+				userId = uid, label = entry.label,
 				displacement = (entry.last - entry.first).Magnitude,
-				distanceTravelled = entry.travel,
-				teleports = entry.teleports,
+				distanceTravelled = entry.travel, teleports = entry.teleports,
 				samples = entry.samples,
 			})
 		end
@@ -310,7 +281,6 @@ local function finish()
 	table.sort(report.incomplete, function(a, b) return a.label < b.label end)
 	STATE.entries = {}
 	STATE.accumulator = 0
-
 	if report.compared[1] then
 		focusPlayer(report.compared[1].userId)
 	end
@@ -319,29 +289,29 @@ local function finish()
 end
 
 local function buildText(report)
-	local out = {
-		("V12 QA | Duración: %.2f s | Comparados: %d | Incompletos: %d")
-			:format(report.duration, #report.compared, #report.incomplete),
-	}
+	local out = {("V15 | %.2f s | %d comparados | %d incompletos")
+		:format(report.duration, #report.compared, #report.incomplete)}
 	for i, row in ipairs(report.compared) do
-		table.insert(out, ("%s%s | Δ final: %.2f | recorrido: %.2f | teleports: %d | muestras: %d")
-			:format(i == 1 and "▶ " or "", row.label, row.displacement, row.distanceTravelled, row.teleports, row.samples))
+		table.insert(out, ("%s%s | recorrido %.1f | Δ %.1f | saltos %d")
+			:format(i == 1 and "▶ " or "", row.label, row.distanceTravelled,
+				row.displacement, row.teleports))
 	end
 	for _, row in ipairs(report.incomplete) do
-		table.insert(out, ("%s | INCOMPLETO: %s"):format(row.label, row.reason))
+		table.insert(out, ("%s | incompleto: %s"):format(row.label, row.reason))
 	end
 	return table.concat(out, "\n")
 end
 
 local function printReport(report)
-	print(("V12 QA | Duración: %.2f s | Comparados: %d | Incompletos: %d")
+	print(("V15 | %.2f s | %d comparados | %d incompletos")
 		:format(report.duration, #report.compared, #report.incomplete))
 	for i, row in ipairs(report.compared) do
-		print(("%s%s | Δ final: %.2f studs | recorrido: %.2f studs | teleports: %d | muestras: %d")
-			:format(i == 1 and "▶ " or "", row.label, row.displacement, row.distanceTravelled, row.teleports, row.samples))
+		print(("%s%s | recorrido %.2f | Δ %.2f | saltos %d")
+			:format(i == 1 and "▶ " or "", row.label, row.distanceTravelled,
+				row.displacement, row.teleports))
 	end
 	for _, row in ipairs(report.incomplete) do
-		warn(("V12 QA | %s: %s"):format(row.label, row.reason))
+		warn(("V15 | %s: %s"):format(row.label, row.reason))
 	end
 end
 
@@ -356,66 +326,75 @@ end
 
 local parentGui = (gethui and gethui()) or LocalPlayer:WaitForChild("PlayerGui")
 local gui = new("ScreenGui", {
-	Name = "DetectiveV12", ResetOnSpawn = false,
-	IgnoreGuiInset = true, DisplayOrder = 999,
+	Name = "DetectiveV15", ResetOnSpawn = false,
+	IgnoreGuiInset = false, DisplayOrder = 999,
 }, parentGui)
 
 local frame = new("Frame", {
-	Size = UDim2.fromOffset(400, 470),
-	Position = UDim2.new(0, 24, 0, 90),
+	Size = UDim2.fromOffset(BASE_W, BASE_H),
+	Position = UDim2.new(0.5, 0, 0, 8),
+	AnchorPoint = Vector2.new(0.5, 0),
 	BackgroundColor3 = Color3.fromRGB(22, 22, 26),
-	BorderSizePixel = 0, Active = true,
+	BorderSizePixel = 0,
 }, gui)
 new("UICorner", {CornerRadius = UDim.new(0, 8)}, frame)
 new("UIStroke", {Color = Color3.fromRGB(58, 58, 68), Thickness = 1}, frame)
 
+local uiScale = new("UIScale", {Scale = 1}, frame)
+
 local bar = new("Frame", {
-	Size = UDim2.new(1, 0, 0, 34),
+	Size = UDim2.new(1, 0, 0, 40),
 	BackgroundColor3 = Color3.fromRGB(32, 32, 38),
 	BorderSizePixel = 0,
 }, frame)
 new("UICorner", {CornerRadius = UDim.new(0, 8)}, bar)
 
 new("TextLabel", {
-	Size = UDim2.new(1, -70, 1, 0), Position = UDim2.new(0, 12, 0, 0),
+	Size = UDim2.new(1, -100, 1, 0), Position = UDim2.new(0, 12, 0, 0),
 	BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 14,
 	TextColor3 = Color3.fromRGB(235, 235, 240),
 	TextXAlignment = Enum.TextXAlignment.Left,
-	Text = "Detective V12 · cliente",
+	Text = "Detective V15 · móvil",
 }, bar)
 
-local closeBtn = new("TextButton", {
-	Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -32, 0, 4),
+local compactBtn = new("TextButton", {
+	Size = UDim2.fromOffset(32, 30), Position = UDim2.new(1, -72, 0, 5),
 	BackgroundColor3 = Color3.fromRGB(52, 52, 60), BorderSizePixel = 0,
-	Font = Enum.Font.GothamBold, TextSize = 16, Text = "×",
+	Font = Enum.Font.GothamBold, TextSize = 18, Text = "–",
+	TextColor3 = Color3.fromRGB(235, 235, 240),
+}, bar)
+new("UICorner", {CornerRadius = UDim.new(0, 6)}, compactBtn)
+
+local closeBtn = new("TextButton", {
+	Size = UDim2.fromOffset(32, 30), Position = UDim2.new(1, -36, 0, 5),
+	BackgroundColor3 = Color3.fromRGB(52, 52, 60), BorderSizePixel = 0,
+	Font = Enum.Font.GothamBold, TextSize = 18, Text = "×",
 	TextColor3 = Color3.fromRGB(235, 235, 240),
 }, bar)
 new("UICorner", {CornerRadius = UDim.new(0, 6)}, closeBtn)
 
 local status = new("TextLabel", {
-	Size = UDim2.new(1, -24, 0, 20), Position = UDim2.new(0, 12, 0, 42),
+	Size = UDim2.new(1, -24, 0, 22), Position = UDim2.new(0, 12, 0, 46),
 	BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 13,
 	TextColor3 = Color3.fromRGB(170, 170, 180),
 	TextXAlignment = Enum.TextXAlignment.Left, Text = "Inactivo",
 }, frame)
 
 local btnRow = new("Frame", {
-	Size = UDim2.new(1, -24, 0, 32), Position = UDim2.new(0, 12, 0, 66),
+	Size = UDim2.new(1, -24, 0, 40), Position = UDim2.new(0, 12, 0, 70),
 	BackgroundTransparency = 1,
 }, frame)
 new("UIListLayout", {
-	FillDirection = Enum.FillDirection.Horizontal,
-	Padding = UDim.new(0, 6),
+	FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
 }, btnRow)
 
 local function makeBtn(text, color)
 	local b = new("TextButton", {
-		Size = UDim2.new(1/3, -4, 1, 0),
-		BackgroundColor3 = color, BorderSizePixel = 0,
-		Font = Enum.Font.GothamBold, TextSize = 13, Text = text,
-		TextColor3 = Color3.fromRGB(245, 245, 250),
+		Size = UDim2.new(1/3, -4, 1, 0), BackgroundColor3 = color,
+		BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 14,
+		Text = text, TextColor3 = Color3.fromRGB(245, 245, 250),
 	}, btnRow)
-	new("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
+	new("UICorner", {CornerRadius = UDim.new(0, 8)}, b)
 	return b
 end
 
@@ -424,39 +403,39 @@ local finishBtn = makeBtn("Finalizar", Color3.fromRGB(40, 80, 150))
 local cancelBtn = makeBtn("Cancelar", Color3.fromRGB(120, 45, 45))
 
 local optRow = new("Frame", {
-	Size = UDim2.new(1, -24, 0, 24), Position = UDim2.new(0, 12, 0, 108),
+	Size = UDim2.new(1, -24, 0, 32), Position = UDim2.new(0, 12, 0, 116),
 	BackgroundTransparency = 1,
 }, frame)
 
 local selfBtn = new("TextButton", {
-	Size = UDim2.fromOffset(140, 24), Position = UDim2.fromOffset(0, 0),
-	BackgroundColor3 = Color3.fromRGB(34, 34, 40), BorderSizePixel = 0,
-	Font = Enum.Font.Gotham, TextSize = 12, Text = "Incluirme: sí",
-	TextColor3 = Color3.fromRGB(220, 220, 230),
+	Size = UDim2.fromOffset(140, 32), BackgroundColor3 = Color3.fromRGB(34, 34, 40),
+	BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 13,
+	Text = "Incluirme: sí", TextColor3 = Color3.fromRGB(220, 220, 230),
 }, optRow)
-new("UICorner", {CornerRadius = UDim.new(0, 6)}, selfBtn)
+new("UICorner", {CornerRadius = UDim.new(0, 8)}, selfBtn)
 
 local intBox = new("TextBox", {
-	Size = UDim2.fromOffset(110, 24), Position = UDim2.fromOffset(148, 0),
+	Size = UDim2.fromOffset(110, 32), Position = UDim2.fromOffset(148, 0),
 	BackgroundColor3 = Color3.fromRGB(34, 34, 40), BorderSizePixel = 0,
-	Font = Enum.Font.Gotham, TextSize = 12, Text = "0.1 s",
+	Font = Enum.Font.Gotham, TextSize = 13, Text = "0.1 s",
 	TextColor3 = Color3.fromRGB(220, 220, 230), ClearTextOnFocus = false,
 }, optRow)
-new("UICorner", {CornerRadius = UDim.new(0, 6)}, intBox)
+new("UICorner", {CornerRadius = UDim.new(0, 8)}, intBox)
 
 local detBtn = new("TextButton", {
-	Size = UDim2.fromOffset(104, 24), Position = UDim2.fromOffset(266, 0),
+	Size = UDim2.fromOffset(104, 32), Position = UDim2.fromOffset(266, 0),
 	BackgroundColor3 = Color3.fromRGB(34, 34, 40), BorderSizePixel = 0,
-	Font = Enum.Font.GothamBold, TextSize = 12, Text = "Detector: no",
+	Font = Enum.Font.GothamBold, TextSize = 13, Text = "Detector: no",
 	TextColor3 = Color3.fromRGB(220, 220, 230),
 }, optRow)
-new("UICorner", {CornerRadius = UDim.new(0, 6)}, detBtn)
+new("UICorner", {CornerRadius = UDim.new(0, 8)}, detBtn)
 
 local results = new("ScrollingFrame", {
-	Size = UDim2.new(1, -24, 0, 276), Position = UDim2.new(0, 12, 0, 142),
+	Size = UDim2.new(1, -24, 0, 242), Position = UDim2.new(0, 12, 0, 154),
 	BackgroundColor3 = Color3.fromRGB(28, 28, 33), BorderSizePixel = 0,
-	CanvasSize = UDim2.new(0, 0, 0, 0), ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(0, 0, 0, 0), ScrollBarThickness = 6,
 	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
 }, frame)
 new("UICorner", {CornerRadius = UDim.new(0, 6)}, results)
 new("UIListLayout", {Padding = UDim.new(0, 4)}, results)
@@ -466,14 +445,33 @@ new("UIPadding", {
 }, results)
 
 local copyBtn = new("TextButton", {
-	Size = UDim2.new(1, -24, 0, 30), Position = UDim2.new(0, 12, 0, 426),
+	Size = UDim2.new(1, -24, 0, 38), Position = UDim2.new(0, 12, 0, 402),
 	BackgroundColor3 = Color3.fromRGB(45, 45, 52), BorderSizePixel = 0,
 	Font = Enum.Font.GothamBold, TextSize = 13, Text = "Copiar último informe",
 	TextColor3 = Color3.fromRGB(235, 235, 240),
 }, frame)
-new("UICorner", {CornerRadius = UDim.new(0, 6)}, copyBtn)
+new("UICorner", {CornerRadius = UDim.new(0, 8)}, copyBtn)
 
 local lastReport = nil
+
+-- escala al tamaño de la pantalla
+local camera = workspace.CurrentCamera
+local function fit()
+	local v = camera and camera.ViewportSize or Vector2.new(1280, 720)
+	if v.X <= 0 or v.Y <= 0 then v = Vector2.new(1280, 720) end
+	local scale = math.min(1, (v.X * 0.92) / BASE_W, (v.Y * 0.86) / BASE_H)
+	uiScale.Scale = math.max(scale, 0.5)
+	frame.Position = UDim2.new(0.5, 0, 0, 8)
+	frame.AnchorPoint = Vector2.new(0.5, 0)
+end
+fit()
+if camera then
+	camera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+end
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	camera = workspace.CurrentCamera
+	fit()
+end)
 
 local function clearRows()
 	for _, child in ipairs(results:GetChildren()) do
@@ -485,15 +483,15 @@ end
 
 local function makeRow(text, color, uid, bold)
 	local lbl = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1,
 		AutoButtonColor = false, BorderSizePixel = 0,
 		Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
-		TextSize = 12, TextColor3 = color,
+		TextSize = 13, TextColor3 = color,
 		TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
 		Text = text,
 	}, results)
 	if uid then
-		lbl.MouseButton1Click:Connect(function() focusPlayer(uid) end)
+		lbl.Activated:Connect(function() focusPlayer(uid) end)
 	end
 	return lbl
 end
@@ -501,11 +499,11 @@ end
 local function renderReport(report)
 	clearRows()
 	new("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold, TextSize = 12,
 		TextColor3 = Color3.fromRGB(200, 200, 210),
 		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = ("Duración %.2f s · %d comparados · %d incompletos")
+		Text = ("%.1f s · %d comparados · %d incompletos")
 			:format(report.duration, #report.compared, #report.incomplete),
 	}, results)
 	for i, row in ipairs(report.compared) do
@@ -513,7 +511,8 @@ local function renderReport(report)
 		local color = isTop and Color3.fromRGB(255, 85, 85)
 			or (row.teleports > 0 and Color3.fromRGB(240, 190, 90) or Color3.fromRGB(120, 210, 150))
 		makeRow(("%s%s\nrecorrido %.1f · Δ %.1f · saltos %d")
-			:format(isTop and "▶ " or "", row.label, row.distanceTravelled, row.displacement, row.teleports),
+			:format(isTop and "▶ " or "", row.label, row.distanceTravelled,
+				row.displacement, row.teleports),
 			color, row.userId, isTop)
 	end
 	for _, row in ipairs(report.incomplete) do
@@ -525,7 +524,11 @@ end
 local function liveLists()
 	local valid, invalid = {}, {}
 	for _, entry in pairs(STATE.entries) do
-		if entry.invalid then table.insert(invalid, entry) else table.insert(valid, entry) end
+		if entry.invalid then
+			table.insert(invalid, entry)
+		else
+			table.insert(valid, entry)
+		end
 	end
 	table.sort(valid, function(a, b)
 		if a.travel == b.travel then return a.label < b.label end
@@ -535,43 +538,40 @@ local function liveLists()
 	return valid, invalid
 end
 
-renderLive = function()
+local function renderLive()
 	if not STATE.active then return end
 	clearRows()
 	local valid, invalid = liveLists()
-	local hasLeader = STATE.detector and valid[1] and valid[1].travel >= DETECTOR_MIN
+	local hasLeader = STATE.detector and valid[1] ~= nil and valid[1].travel >= DETECTOR_MIN
 
 	if #valid == 0 and #invalid == 0 then
 		new("TextLabel", {
-			Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1,
-			Font = Enum.Font.Gotham, TextSize = 12,
+			Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1,
+			Font = Enum.Font.Gotham, TextSize = 13,
 			TextColor3 = Color3.fromRGB(150, 150, 160),
 			TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
-			Text = "Nadie en la partida. Espera a que se llene la sala.",
+			Text = "Sala vacía.",
 		}, results)
 		return
 	end
-
 	if #valid == 0 then
 		new("TextLabel", {
-			Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1,
-			Font = Enum.Font.GothamBold, TextSize = 12,
+			Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold, TextSize = 13,
 			TextColor3 = Color3.fromRGB(240, 190, 90),
 			TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
-			Text = "Nadie tiene personaje todavía. Midiendo en cuanto aparezcan…",
+			Text = "Nadie con personaje todavía. Se medirá en cuanto aparezcan.",
 		}, results)
 	end
-
 	for i, entry in ipairs(valid) do
 		local isTop = hasLeader and i == 1
 		local color = isTop and Color3.fromRGB(255, 85, 85)
 			or (entry.teleports > 0 and Color3.fromRGB(240, 190, 90) or Color3.fromRGB(190, 190, 200))
-		local delta = (entry.last - entry.first).Magnitude
 		makeRow(("%s%s\nrecorrido %.1f · Δ %.1f · saltos %d")
-			:format(isTop and "▶ " or "", entry.label, entry.travel, delta, entry.teleports),
+			:format(isTop and "▶ " or "", entry.label, entry.travel,
+				(entry.last - entry.first).Magnitude, entry.teleports),
 			color, entry.player.UserId, isTop)
 	end
-
 	for _, entry in ipairs(invalid) do
 		makeRow(("%s · %s"):format(entry.label, entry.invalid),
 			Color3.fromRGB(140, 120, 120), entry.player.UserId, false)
@@ -580,15 +580,16 @@ end
 
 refresh = function()
 	if STATE.active then
-		local valid, invalid = liveLists()
+		local valid = liveLists()
 		local total = #Players:GetPlayers()
-		if #valid == 0 then
-			status.Text = ("Esperando personajes… %.1f s · %d en sala"):format(os.clock() - STATE.startedAt, total)
-			status.TextColor3 = Color3.fromRGB(240, 190, 90)
-		else
-			status.Text = ("Registrando… %.1f s · %d midiendo / %d en sala · %d sin personaje")
-				:format(os.clock() - STATE.startedAt, #valid, total, #invalid)
+		if #valid > 0 then
+			status.Text = ("Registrando… %.1f s · %d midiendo / %d en sala")
+				:format(os.clock() - STATE.startedAt, #valid, total)
 			status.TextColor3 = Color3.fromRGB(120, 210, 150)
+		else
+			status.Text = ("Esperando personajes… %.1f s · %d en sala")
+				:format(os.clock() - STATE.startedAt, total)
+			status.TextColor3 = Color3.fromRGB(240, 190, 90)
 		end
 	else
 		status.Text = "Inactivo"
@@ -599,38 +600,53 @@ refresh = function()
 	selfBtn.Text = "Incluirme: " .. (STATE.includeSelf and "sí" or "no")
 	detBtn.Text = "Detector: " .. (STATE.detector and "sí" or "no")
 	detBtn.BackgroundColor3 = STATE.detector and Color3.fromRGB(140, 40, 40) or Color3.fromRGB(34, 34, 40)
-	detBtn.TextColor3 = STATE.detector and Color3.fromRGB(255, 235, 235) or Color3.fromRGB(220, 220, 230)
 
 	if STATE.active then
 		local now = os.clock()
-		if now - STATE.lastLive >= LIVE_RENDER_DELAY then
+		if now - STATE.lastLive >= LIVE_DELAY then
 			STATE.lastLive = now
 			renderLive()
 		end
 	end
 end
 
-startBtn.MouseButton1Click:Connect(function() begin() end)
-finishBtn.MouseButton1Click:Connect(function()
+local function doFinish()
 	local report = finish()
 	if not report then return end
 	lastReport = report
 	printReport(report)
 	renderReport(report)
-end)
-cancelBtn.MouseButton1Click:Connect(function()
-	cancel()
-	clearRows()
-end)
-selfBtn.MouseButton1Click:Connect(function()
-	STATE.includeSelf = not STATE.includeSelf
-	refresh()
-end)
-detBtn.MouseButton1Click:Connect(function()
+end
+
+local function toggleDetector()
 	STATE.detector = not STATE.detector
 	if not STATE.detector then clearHighlight() end
 	refresh()
+end
+
+local function setCompact(value)
+	STATE.compact = value
+	status.Visible = not value
+	btnRow.Visible = not value
+	optRow.Visible = not value
+	results.Visible = not value
+	copyBtn.Visible = not value
+	compactBtn.Text = value and "+" or "–"
+	frame.Size = UDim2.fromOffset(BASE_W, value and 40 or BASE_H)
+end
+
+startBtn.Activated:Connect(begin)
+finishBtn.Activated:Connect(doFinish)
+cancelBtn.Activated:Connect(function()
+	cancel()
+	clearRows()
 end)
+selfBtn.Activated:Connect(function()
+	STATE.includeSelf = not STATE.includeSelf
+	refresh()
+end)
+detBtn.Activated:Connect(toggleDetector)
+compactBtn.Activated:Connect(function() setCompact(not STATE.compact) end)
 intBox.FocusLost:Connect(function()
 	local value = tonumber((intBox.Text:gsub("[^%d%.]", "")))
 	if value and value >= 0.05 and value <= 1 then
@@ -640,16 +656,31 @@ intBox.FocusLost:Connect(function()
 	end
 	intBox.Text = ("%.2f s"):format(value)
 end)
-copyBtn.MouseButton1Click:Connect(function()
-	if not lastReport then return end
-	if setclipboard then
-		pcall(setclipboard, buildText(lastReport))
-	end
+copyBtn.Activated:Connect(function()
+	if not lastReport or not setclipboard then return end
+	pcall(setclipboard, buildText(lastReport))
 end)
-closeBtn.MouseButton1Click:Connect(function()
-	if getgenv().DetectiveV12 then getgenv().DetectiveV12:Destroy() end
+closeBtn.Activated:Connect(function()
+	if getgenv().DetectiveV15 then getgenv().DetectiveV15:Destroy() end
 end)
 
+UserInputService.InputBegan:Connect(function(input, _)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	if UserInputService:GetFocusedTextBox() then return end
+	local k = input.KeyCode
+	if k == Enum.KeyCode.P then
+		begin()
+	elseif k == Enum.KeyCode.O then
+		doFinish()
+	elseif k == Enum.KeyCode.L then
+		cancel()
+		clearRows()
+	elseif k == Enum.KeyCode.K then
+		toggleDetector()
+	end
+end)
+
+-- arrastre por la barra superior (ratón o dedo)
 local dragging, dragStart, startPos
 bar.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -664,10 +695,7 @@ UserInputService.InputChanged:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseMovement
 		or input.UserInputType == Enum.UserInputType.Touch then
 		local delta = input.Position - dragStart
-		frame.Position = UDim2.new(
-			startPos.X.Scale, startPos.X.Offset + delta.X,
-			startPos.Y.Scale, startPos.Y.Offset + delta.Y
-		)
+		frame.Position = UDim2.new(0.5, startPos.X.Offset + delta.X, 0, startPos.Y.Offset + delta.Y)
 	end
 end)
 UserInputService.InputEnded:Connect(function(input)
@@ -693,34 +721,21 @@ Players.PlayerRemoving:Connect(function(p)
 	if STATE.highlighted == p.UserId then STATE.highlighted = nil end
 end)
 
-local function setDetector(value)
-	STATE.detector = value and true or false
-	if not STATE.detector then clearHighlight() end
-	refresh()
-end
-
 local API = {
 	Begin = begin,
-	Finish = function() return finish() end,
+	Finish = doFinish,
 	Print = printReport,
 	Cancel = cancel,
-	Detect = setDetector,
+	Detect = toggleDetector,
 	Destroy = function()
 		cancel()
 		clearHighlight()
 		gui:Destroy()
-		if getgenv then
-			getgenv().DetectiveV12 = nil
-			getgenv().DetectiveV11 = nil
-			getgenv().DetectiveV10 = nil
-		end
+		if getgenv then getgenv().DetectiveV15 = nil end
 	end,
 }
 
-if getgenv then
-	getgenv().DetectiveV12 = API
-	getgenv().DetectiveV11 = API
-	getgenv().DetectiveV10 = API
-end
+if getgenv then getgenv().DetectiveV15 = API end
 
 refresh()
+print("[Detective V15] cargado. Escala", uiScale.Scale)
