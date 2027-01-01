@@ -1,22 +1,28 @@
 --[[
-	Detective V11 — versión CLIENTE para ejecutores (Delta, Fluxus, etc.)
+	Detective V12 — versión CLIENTE para ejecutores (Delta, Fluxus, etc.)
 	Mide el recorrido de cada jugador durante la ronda de oscuridad.
 
+	Novedades V12:
+	  · Auto-reparable: los jugadores sin personaje se reintentan cada tick y se
+	    empiezan a medir solos en cuanto aparecen (lobby / modo espectador).
+	  · La lista muestra también a los que aún no tienen personaje, al final.
+	  · Diagnóstico en la barra de estado: "X con personaje / Y total".
+
 	Novedades V11:
-	  · Cada jugador se muestra como "DisplayName / UserName" para ubicarlo al instante.
+	  · Cada jugador se muestra como "DisplayName / UserName".
 	  · Detector en vivo: marca en rojo al que más se mueve (resaltado 3D + fila roja).
-	  · Lista de resultados en tiempo real mientras la ronda está activa.
 	  · Clic en cualquier fila para resaltar a ese jugador.
 
-	API (barra de comandos del ejecutor):
-		getgenv().DetectiveV11:Begin()
-		getgenv().DetectiveV11:Detect(true)
-		local informe = getgenv().DetectiveV11:Finish()
-		getgenv().DetectiveV11:Print(informe)
+	API:
+		getgenv().DetectiveV12:Begin()
+		getgenv().DetectiveV12:Detect(true)
+		local informe = getgenv().DetectiveV12:Finish()
+		getgenv().DetectiveV12:Print(informe)
 ]]
 
 if getgenv then
 	pcall(function()
+		if getgenv().DetectiveV12 then getgenv().DetectiveV12:Destroy() end
 		if getgenv().DetectiveV11 then getgenv().DetectiveV11:Destroy() end
 		if getgenv().DetectiveV10 then getgenv().DetectiveV10:Destroy() end
 	end)
@@ -27,9 +33,9 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 
-local TELEPORT_THRESHOLD = 20   -- studs en una sola muestra
-local DETECTOR_MIN = 1.0        -- recorrido mínimo para que el detector marque a alguien
-local LIVE_RENDER_DELAY = 0.3   -- refresco de la lista en vivo
+local TELEPORT_THRESHOLD = 20
+local DETECTOR_MIN = 1.0
+local LIVE_RENDER_DELAY = 0.3
 
 local STATE = {
 	interval = 0.1,
@@ -64,12 +70,12 @@ end
 local function sample(player)
 	if not player or player.Parent ~= Players then return nil, "salió de la partida" end
 	local char = player.Character
-	if not char or not char.Parent then return nil, "personaje no disponible" end
+	if not char or not char.Parent then return nil, "sin personaje" end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local root = getRoot(char)
-	if not root then return nil, "personaje no disponible" end
-	if hum and hum.HumanoidStateType == Enum.HumanoidStateType.Dead then return nil, "personaje no disponible" end
-	if hum and hum.Health <= 0 then return nil, "personaje no disponible" end
+	if not root then return nil, "sin personaje" end
+	if hum and hum.HumanoidStateType == Enum.HumanoidStateType.Dead then return nil, "muerto" end
+	if hum and hum.Health <= 0 then return nil, "muerto" end
 	return {char = char, position = root.Position}
 end
 
@@ -158,7 +164,17 @@ end
 
 local function tick()
 	for _, entry in pairs(STATE.entries) do
-		if not entry.invalid then
+		if entry.invalid then
+			-- reintento: si ya tiene personaje, se empieza a medir desde aquí
+			local current = sample(entry.player)
+			if current then
+				entry.invalid = nil
+				entry.character = current.char
+				entry.first = current.position
+				entry.last = current.position
+				entry.samples = 1
+			end
+		else
 			local current, reason = sample(entry.player)
 			if not current or current.char ~= entry.character then
 				entry.invalid = reason or "cambió de personaje"
@@ -295,7 +311,6 @@ local function finish()
 	STATE.entries = {}
 	STATE.accumulator = 0
 
-	-- deja marcado al primero del informe
 	if report.compared[1] then
 		focusPlayer(report.compared[1].userId)
 	end
@@ -305,7 +320,7 @@ end
 
 local function buildText(report)
 	local out = {
-		("V11 QA | Duración: %.2f s | Comparados: %d | Incompletos: %d")
+		("V12 QA | Duración: %.2f s | Comparados: %d | Incompletos: %d")
 			:format(report.duration, #report.compared, #report.incomplete),
 	}
 	for i, row in ipairs(report.compared) do
@@ -319,14 +334,14 @@ local function buildText(report)
 end
 
 local function printReport(report)
-	print(("V11 QA | Duración: %.2f s | Comparados: %d | Incompletos: %d")
+	print(("V12 QA | Duración: %.2f s | Comparados: %d | Incompletos: %d")
 		:format(report.duration, #report.compared, #report.incomplete))
 	for i, row in ipairs(report.compared) do
 		print(("%s%s | Δ final: %.2f studs | recorrido: %.2f studs | teleports: %d | muestras: %d")
 			:format(i == 1 and "▶ " or "", row.label, row.displacement, row.distanceTravelled, row.teleports, row.samples))
 	end
 	for _, row in ipairs(report.incomplete) do
-		warn(("V11 QA | %s: %s"):format(row.label, row.reason))
+		warn(("V12 QA | %s: %s"):format(row.label, row.reason))
 	end
 end
 
@@ -341,7 +356,7 @@ end
 
 local parentGui = (gethui and gethui()) or LocalPlayer:WaitForChild("PlayerGui")
 local gui = new("ScreenGui", {
-	Name = "DetectiveV11", ResetOnSpawn = false,
+	Name = "DetectiveV12", ResetOnSpawn = false,
 	IgnoreGuiInset = true, DisplayOrder = 999,
 }, parentGui)
 
@@ -366,7 +381,7 @@ new("TextLabel", {
 	BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 14,
 	TextColor3 = Color3.fromRGB(235, 235, 240),
 	TextXAlignment = Enum.TextXAlignment.Left,
-	Text = "Detective V11 · cliente",
+	Text = "Detective V12 · cliente",
 }, bar)
 
 local closeBtn = new("TextButton", {
@@ -507,34 +522,47 @@ local function renderReport(report)
 	end
 end
 
-local function liveRows()
-	local rows = {}
+local function liveLists()
+	local valid, invalid = {}, {}
 	for _, entry in pairs(STATE.entries) do
-		if not entry.invalid then table.insert(rows, entry) end
+		if entry.invalid then table.insert(invalid, entry) else table.insert(valid, entry) end
 	end
-	table.sort(rows, function(a, b)
+	table.sort(valid, function(a, b)
 		if a.travel == b.travel then return a.label < b.label end
 		return a.travel > b.travel
 	end)
-	return rows
+	table.sort(invalid, function(a, b) return a.label < b.label end)
+	return valid, invalid
 end
 
 renderLive = function()
 	if not STATE.active then return end
 	clearRows()
-	local rows = liveRows()
-	local hasLeader = STATE.detector and rows[1] and rows[1].travel >= DETECTOR_MIN
-	if #rows == 0 then
+	local valid, invalid = liveLists()
+	local hasLeader = STATE.detector and valid[1] and valid[1].travel >= DETECTOR_MIN
+
+	if #valid == 0 and #invalid == 0 then
 		new("TextLabel", {
-			Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1,
 			Font = Enum.Font.Gotham, TextSize = 12,
 			TextColor3 = Color3.fromRGB(150, 150, 160),
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Text = "Sin jugadores medibles…",
+			TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
+			Text = "Nadie en la partida. Espera a que se llene la sala.",
 		}, results)
 		return
 	end
-	for i, entry in ipairs(rows) do
+
+	if #valid == 0 then
+		new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold, TextSize = 12,
+			TextColor3 = Color3.fromRGB(240, 190, 90),
+			TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
+			Text = "Nadie tiene personaje todavía. Midiendo en cuanto aparezcan…",
+		}, results)
+	end
+
+	for i, entry in ipairs(valid) do
 		local isTop = hasLeader and i == 1
 		local color = isTop and Color3.fromRGB(255, 85, 85)
 			or (entry.teleports > 0 and Color3.fromRGB(240, 190, 90) or Color3.fromRGB(190, 190, 200))
@@ -543,14 +571,25 @@ renderLive = function()
 			:format(isTop and "▶ " or "", entry.label, entry.travel, delta, entry.teleports),
 			color, entry.player.UserId, isTop)
 	end
+
+	for _, entry in ipairs(invalid) do
+		makeRow(("%s · %s"):format(entry.label, entry.invalid),
+			Color3.fromRGB(140, 120, 120), entry.player.UserId, false)
+	end
 end
 
 refresh = function()
 	if STATE.active then
-		status.Text = ("Registrando… %.1f s · %d jugadores · %d inválidos")
-			:format(os.clock() - STATE.startedAt, #Players:GetPlayers(),
-				(function() local n = 0 for _, e in pairs(STATE.entries) do if e.invalid then n += 1 end end return n end)())
-		status.TextColor3 = Color3.fromRGB(120, 210, 150)
+		local valid, invalid = liveLists()
+		local total = #Players:GetPlayers()
+		if #valid == 0 then
+			status.Text = ("Esperando personajes… %.1f s · %d en sala"):format(os.clock() - STATE.startedAt, total)
+			status.TextColor3 = Color3.fromRGB(240, 190, 90)
+		else
+			status.Text = ("Registrando… %.1f s · %d midiendo / %d en sala · %d sin personaje")
+				:format(os.clock() - STATE.startedAt, #valid, total, #invalid)
+			status.TextColor3 = Color3.fromRGB(120, 210, 150)
+		end
 	else
 		status.Text = "Inactivo"
 		status.TextColor3 = Color3.fromRGB(170, 170, 180)
@@ -608,10 +647,9 @@ copyBtn.MouseButton1Click:Connect(function()
 	end
 end)
 closeBtn.MouseButton1Click:Connect(function()
-	if getgenv().DetectiveV11 then getgenv().DetectiveV11:Destroy() end
+	if getgenv().DetectiveV12 then getgenv().DetectiveV12:Destroy() end
 end)
 
--- arrastre de la ventana
 local dragging, dragStart, startPos
 bar.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -639,7 +677,6 @@ UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
--- cronómetro en vivo
 RunService.RenderStepped:Connect(function()
 	if STATE.active then refresh() end
 end)
@@ -673,6 +710,7 @@ local API = {
 		clearHighlight()
 		gui:Destroy()
 		if getgenv then
+			getgenv().DetectiveV12 = nil
 			getgenv().DetectiveV11 = nil
 			getgenv().DetectiveV10 = nil
 		end
@@ -680,8 +718,9 @@ local API = {
 }
 
 if getgenv then
+	getgenv().DetectiveV12 = API
 	getgenv().DetectiveV11 = API
-	getgenv().DetectiveV10 = API -- alias por compatibilidad
+	getgenv().DetectiveV10 = API
 end
 
 refresh()
